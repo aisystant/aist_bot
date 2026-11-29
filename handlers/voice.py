@@ -24,6 +24,7 @@ import asyncio
 import logging
 import re
 import time
+from urllib.parse import urlparse
 from contextlib import suppress
 from dataclasses import dataclass
 
@@ -63,7 +64,9 @@ logger = logging.getLogger(__name__)
 voice_router = Router(name="voice")
 
 _VOICE_CONSENT_SCOPE = "voice_processing"
-_VOICE_CONSENT_VERSION = "v1.3"
+_OPENAI_API_HOST = "api.openai.com"
+_VOICE_CONSENT_VERSION_VIA_PROXY = "v1.3"
+_VOICE_CONSENT_VERSION_DIRECT = "v1.4"
 _STT_TIMEOUT_SEC = 30
 # Typed-text triggers: ".text" saves a fleeting note, "?text" asks a question
 # (the "consultation" global event in config/transitions.yaml).
@@ -213,7 +216,7 @@ def _consent_keyboard() -> InlineKeyboardMarkup:
     )
 
 
-_CONSENT_TEXT = (
+_CONSENT_TEXT_VIA_PROXY = (
     "🎤 <b>Голосовые сообщения</b>\n\n"
     "Запись распознаёт сервис OpenAI через OpenRouter, по их правилам хранения. Бот запись не хранит. "
     "Текст сохраняется заметкой туда же, куда заметки с точкой, и копия текста заметки передаётся "
@@ -222,6 +225,39 @@ _CONSENT_TEXT = (
     "Отключить голосовые можно командой /voice_off.\n\n"
     "Нужно твоё согласие на обработку голоса."
 )
+
+# Names the recipient that STT_BASE_URL really points to, so the text cannot drift from the setting.
+_CONSENT_TEXT_DIRECT = (
+    "🎤 <b>Голосовые сообщения</b>\n\n"
+    "Голосовое распознаёт сервис OpenAI; по его документации запись после распознавания не "
+    "сохраняется (сверено 29.11.2026). Бот запись тоже не хранит; само голосовое остаётся в вашем "
+    "чате Telegram, пока вы его не удалите.\n\n"
+    "Текст сохраняется заметкой с пометкой «голос» туда же, куда заметки с точкой, в ваш "
+    "репозиторий. Копия текста заметки передаётся платформе Aisystant, как у обычных заметок. "
+    "Под ответом «Записано» есть кнопка «Отменить»: она удаляет заметку из репозитория, копия на "
+    "платформе остаётся.\n\n"
+    "Если начать голосовое со слова «вопрос», ответит Наставник; со слова «заметка» - точно "
+    "запишется заметкой.\n\n"
+    "Отключить голосовые: /voice_off.\n\n"
+    "Нужно ваше согласие на обработку голоса."
+)
+
+
+def _stt_is_direct_openai() -> bool:
+    """True when recognition goes to OpenAI itself, not through a proxy."""
+    return urlparse(STT_BASE_URL or "").hostname == _OPENAI_API_HOST
+
+
+def _consent_text() -> str:
+    return _CONSENT_TEXT_DIRECT if _stt_is_direct_openai() else _CONSENT_TEXT_VIA_PROXY
+
+
+def _consent_version() -> str:
+    return (
+        _VOICE_CONSENT_VERSION_DIRECT
+        if _stt_is_direct_openai()
+        else _VOICE_CONSENT_VERSION_VIA_PROXY
+    )
 
 
 @voice_router.callback_query(F.data == "voice_consent_grant")
@@ -240,7 +276,7 @@ async def on_voice_consent_grant(
         account_id=account_id,
         scope=_VOICE_CONSENT_SCOPE,
         granted=True,
-        consent_version=_VOICE_CONSENT_VERSION,
+        consent_version=_consent_version(),
         interface="bot",
     )
     pending = callback.message.reply_to_message if callback.message else None
@@ -301,7 +337,7 @@ async def cmd_voice_off(message: Message) -> None:
         account_id=account_id,
         scope=_VOICE_CONSENT_SCOPE,
         granted=False,
-        consent_version=_VOICE_CONSENT_VERSION,
+        consent_version=_consent_version(),
         interface="bot",
     )
     await message.answer(
@@ -388,6 +424,32 @@ async def on_voice(message: Message, state: FSMContext | None = None) -> None:
     await _handle_voice(message, state)
 
 
+def voice_reply_to_bot(message: Message) -> bool:
+    """Router filter: a private voice reply to a bot message from an allowed user."""
+    return (
+        message.chat.type == "private"
+        and message.from_user is not None
+        and message.voice is not None
+        and _is_reply_to_bot(message)
+        and voice_enabled_for(message.from_user.id)
+    )
+
+
+@voice_router.message(
+    F.content_type == ContentType.VOICE, StateFilter(None), voice_reply_to_bot
+)
+async def on_voice_reply_hint(
+    message: Message, state: FSMContext | None = None
+) -> None:
+    """A voice reply to a bot message is not processed: say so instead of a misleading prompt."""
+    if not await _fsm_is_clear(state) or await _bot_awaits_reply(message.from_user.id):
+        raise SkipHandler
+    await message.answer(
+        "🎤 Голосовой ответ на сообщение я не обрабатываю. Отправьте голосовое новым "
+        "сообщением (не через «Ответить») или напишите текстом."
+    )
+
+
 async def _handle_voice(message: Message, state: FSMContext | None = None) -> None:
     """Gates, recognition, echo, then a note (default) or a question; writes one metric line."""
     run = _VoiceRun(voice_sec=message.voice.duration or 0)
@@ -428,7 +490,7 @@ async def _process_voice(
         run.outcome = "no_consent"
         # A reply, so that «Согласиться» can find this voice message and process it.
         await message.reply(
-            _CONSENT_TEXT, reply_markup=_consent_keyboard(), parse_mode="HTML"
+            _consent_text(), reply_markup=_consent_keyboard(), parse_mode="HTML"
         )
         return
 
