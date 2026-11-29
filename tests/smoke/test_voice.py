@@ -27,9 +27,11 @@ from handlers.voice import (
     on_note_undo,
     on_voice,
     on_voice_consent_grant,
+    on_voice_reply_hint,
     split_spoken_note,
     split_spoken_question,
     voice_claimable,
+    voice_reply_to_bot,
 )
 from handlers.voice import (
     _fsm_is_clear as real_fsm_is_clear,
@@ -736,3 +738,84 @@ async def test_ask_as_question_skips_not_onboarded():
     ):
         assert await _ask_as_question(msg, "вопрос") is False
     dispatcher.route_message.assert_not_awaited()
+
+
+# --- consent text follows the recognition endpoint (option B: OpenAI directly) ----
+
+
+@pytest.mark.parametrize(
+    ("base_url", "version", "names_openrouter"),
+    [
+        ("https://openrouter.ai/api/v1", "v1.3", True),
+        ("https://api.openai.com/v1", "v1.4", False),
+        ("https://api.openai.com.evil.example/v1", "v1.3", True),
+    ],
+)
+def test_consent_text_and_version_follow_the_recognition_endpoint(
+    base_url, version, names_openrouter
+):
+    from handlers import voice
+
+    with patch("handlers.voice.STT_BASE_URL", base_url):
+        text, got_version = voice._consent_text(), voice._consent_version()
+    assert got_version == version
+    assert ("OpenRouter" in text) is names_openrouter
+    assert "OpenAI" in text
+
+
+@pytest.mark.asyncio
+async def test_consent_grant_records_v14_when_recognition_goes_to_openai_directly():
+    cb = _consent_callback(None)
+    with (
+        patch("handlers.voice.STT_BASE_URL", "https://api.openai.com/v1"),
+        patch(
+            "handlers.voice.resolve_ory_id_from_chat",
+            new_callable=AsyncMock,
+            return_value="ory-uuid-123",
+        ),
+        patch("handlers.voice.set_consent_grant", new_callable=AsyncMock) as mock_set,
+    ):
+        await on_voice_consent_grant(cb)
+    assert mock_set.call_args.kwargs["consent_version"] == "v1.4"
+
+
+# --- a voice reply to a bot message gets a hint, not a misleading prompt -----------
+
+
+@pytest.mark.parametrize(
+    ("chat_type", "reply_to", "expected"),
+    [
+        ("private", "bot", True),
+        ("private", "own", False),
+        ("private", None, False),
+        ("supergroup", "bot", False),
+    ],
+)
+def test_voice_reply_to_bot_filter(chat_type, reply_to, expected):
+    msg = _voice_message(chat_type=chat_type)
+    msg.reply_to_message = (
+        None if reply_to is None else _reply_to(is_bot=reply_to == "bot")
+    )
+    assert voice_reply_to_bot(msg) is expected
+
+
+@pytest.mark.asyncio
+async def test_voice_reply_hint_tells_the_user_how_to_send_voice():
+    msg = _voice_message()
+    msg.reply_to_message = _reply_to(is_bot=True)
+    await on_voice_reply_hint(msg)
+    msg.answer.assert_awaited_once()
+    assert "новым сообщением" in msg.answer.call_args[0][0]
+    msg.bot.download.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_voice_reply_hint_skipped_when_bot_awaits_reply(
+    _bot_not_waiting_for_reply,
+):
+    _bot_not_waiting_for_reply.return_value = True
+    msg = _voice_message()
+    msg.reply_to_message = _reply_to(is_bot=True)
+    with pytest.raises(SkipHandler):
+        await on_voice_reply_hint(msg)
+    msg.answer.assert_not_awaited()
