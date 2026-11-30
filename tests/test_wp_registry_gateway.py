@@ -82,7 +82,8 @@ async def test_a_gateway_failure_is_unavailable(code):
          gw.WP_LIST_NOT_FOUND),
         # the gateway may drop error_code; the JSON body still says what happened
         (_text_result({"error": "not_found", "message": "нет"}, isError=True), gw.WP_LIST_NOT_FOUND),
-        (_text_result({"error": "source_ambiguous"}, isError=True, error_code="validation"), gw.WP_LIST_UNAVAILABLE),
+        (_text_result({"error": "source_ambiguous", "sources": ["a", "b"]}, isError=True, error_code="validation"),
+         gw.WP_LIST_AMBIGUOUS),
         (_text_result("Backend error: 502", isError=True), gw.WP_LIST_UNAVAILABLE),
         (_text_result("not json at all"), gw.WP_LIST_UNAVAILABLE),
         (_text_result({"rows": "broken"}), gw.WP_LIST_UNAVAILABLE),
@@ -90,6 +91,35 @@ async def test_a_gateway_failure_is_unavailable(code):
 )
 async def test_tool_errors_and_odd_answers_are_classified(result, outcome):
     assert await _wp_list(result) == (outcome, [])
+
+
+# Refusal texts of gateway-mcp main, verbatim (src/team-free.ts subscriptionRequiredText,
+# src/tool-tiers.ts makeTierError): HTTP 200 + isError, plain text, no error_code.
+GATEWAY_SUBSCRIPTION_REQUIRED = (
+    "⚠️ Для использования этой функции IWE требуется активная подписка «Инженерия интеллекта».\n\n"
+    "Бесплатно доступно:\n"
+    "- поиск по базе знаний платформы (knowledge_search, knowledge_get_document, knowledge_list_sources);\n"
+    "- файлы командного репозитория, на который у вас есть права в GitHub: чтение, запись и подключение "
+    "источника вида «владелец/репозиторий» (personal_get_document, personal_list_path, personal_write, "
+    "personal_connect_source) после github_connect.\n\n"
+    "Для поиска по смыслу, личных источников, Цифрового Двойника и других функций — оформите подписку: "
+    "https://example.test/subscribe\n\n"
+    "Если подписка уже оформлена — обратитесь в поддержку (Telegram @support)."
+)
+GATEWAY_TIER_REFUSAL = (
+    "⚠️ Функция «personal_wp_list» недоступна на твоём тире (T1). Требуется тир T3 или выше.\n\n"
+    "Инструменты Hermes-агента доступны на тирах T3 (чтение) и T4 (полный доступ)."
+)
+
+
+@pytest.mark.parametrize("text", [GATEWAY_SUBSCRIPTION_REQUIRED, GATEWAY_TIER_REFUSAL])
+async def test_gateway_subscription_and_tier_refusals_are_no_access(text):
+    assert await _wp_list(_text_result(text, isError=True)) == (gw.WP_LIST_NO_ACCESS, [])
+
+
+async def test_a_refusal_text_without_is_error_is_not_classified_as_refusal():
+    # only isError results are refusals; a successful answer with such words is just malformed
+    assert await _wp_list(_text_result(GATEWAY_TIER_REFUSAL)) == (gw.WP_LIST_UNAVAILABLE, [])
 
 
 # ---- prompt block per outcome
@@ -101,17 +131,21 @@ def test_each_outcome_gives_a_distinct_prompt_marker():
         "empty": qh.wp_registry_prompt(gw.WP_LIST_OK, []),
         "no_access": qh.wp_registry_prompt(gw.WP_LIST_NO_ACCESS, []),
         "not_found": qh.wp_registry_prompt(gw.WP_LIST_NOT_FOUND, []),
+        "ambiguous": qh.wp_registry_prompt(gw.WP_LIST_AMBIGUOUS, []),
         "unavailable": qh.wp_registry_prompt(gw.WP_LIST_UNAVAILABLE, []),
     }
     assert "РЕЕСТР РАБОЧИХ ПРОДУКТОВ" in blocks["rows"] and "РП560 (P1, 🔄): Браузерная версия IWE" in blocks["rows"]
     assert "<no_wp_data" not in blocks["rows"]
     assert "<wp_registry_empty/>" in blocks["empty"]
-    assert '<no_wp_data reason="no_access"/>' in blocks["no_access"] and "входа в платформу" in blocks["no_access"]
+    assert '<no_wp_data reason="no_access"/>' in blocks["no_access"]
+    assert "нет действующего доступа к платформе" in blocks["no_access"]
+    assert "заново войти в платформу или проверить подписку" in blocks["no_access"]
+    assert '<no_wp_data reason="ambiguous_source"/>' in blocks["ambiguous"] and "уточнить" in blocks["ambiguous"]
     assert '<no_wp_data reason="no_registry"/>' in blocks["not_found"]
     assert '<no_wp_data reason="temporarily_unavailable"/>' in blocks["unavailable"]
     assert "временно недоступен" in blocks["unavailable"]
     assert len(set(blocks.values())) == len(blocks)
-    for name in ("empty", "no_access", "not_found", "unavailable"):
+    for name in ("empty", "no_access", "not_found", "ambiguous", "unavailable"):
         assert "ЗАПРЕЩЕНО: выдумывать РП" in blocks[name], name  # anti-hallucination kept
 
 

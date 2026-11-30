@@ -35,11 +35,15 @@
    - rows present → «РЕЕСТР РАБОЧИХ ПРОДУКТОВ … отвечай ТОЛЬКО из списка»
      (`wp_query_detector.format_wp_rows`: number + priority + status + title);
    - registry read, no active rows → `<wp_registry_empty/>`;
-   - no platform pass (not signed in, pass expired, no subscription, `auth`
-     error) → `<no_wp_data reason="no_access"/>`: the list is available only
-     after signing in to the platform;
+   - no valid platform access (not signed in, pass expired, `auth` error, or
+     the gateway's plain-text refusal for a missing subscription or a too low
+     tier) → `<no_wp_data reason="no_access"/>`: sign in again or check the
+     subscription;
    - signed in, but no connected source holds the registry →
      `<no_wp_data reason="no_registry"/>`;
+   - the registry is in more than one connected source (`source_ambiguous`) →
+     `<no_wp_data reason="ambiguous_source"/>`: ask the person which
+     repository is the main one;
    - gateway error / timeout / unexpected answer →
      `<no_wp_data reason="temporarily_unavailable"/>`.
    Every `<no_wp_data …/>` block keeps the hard rule «do not invent WPs».

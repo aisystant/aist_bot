@@ -21,6 +21,7 @@ from core.intent import get_question_keywords
 from core.tracing import span
 from clients import claude
 from clients.gateway_mcp import (
+    WP_LIST_AMBIGUOUS,
     WP_LIST_NO_ACCESS,
     WP_LIST_NOT_FOUND,
     WP_LIST_OK,
@@ -537,16 +538,22 @@ _WP_NO_INVENTION = (
 _WP_REGISTRY_MARKERS = {
     WP_LIST_NO_ACCESS: (
         '\n\n<no_wp_data reason="no_access"/>\n'
-        "Список рабочих продуктов (РП) этого пользователя недоступен: он не вошёл в платформу "
-        "(нет действующего входа). На вопрос про «мои РП / мой реестр / мои задачи / мои рабочие "
-        "продукты» скажи, что список РП доступен только после входа в платформу. "
-        + _WP_NO_INVENTION
+        "Список рабочих продуктов (РП) этого пользователя недоступен: у него нет действующего "
+        "доступа к платформе. На вопрос про «мои РП / мой реестр / мои задачи / мои рабочие "
+        "продукты» скажи, что список РП сейчас недоступен: нужно заново войти в платформу или "
+        "проверить подписку. " + _WP_NO_INVENTION
     ),
     WP_LIST_NOT_FOUND: (
         '\n\n<no_wp_data reason="no_registry"/>\n'
         "В подключённых репозиториях пользователя реестр рабочих продуктов (docs/WP-REGISTRY.md) "
         "не найден. На вопрос про «мои РП» скажи, что реестр РП не найден в подключённых "
         "репозиториях. " + _WP_NO_INVENTION
+    ),
+    WP_LIST_AMBIGUOUS: (
+        '\n\n<no_wp_data reason="ambiguous_source"/>\n'
+        "Реестр рабочих продуктов (docs/WP-REGISTRY.md) найден сразу в нескольких подключённых "
+        "репозиториях пользователя, поэтому список не выбран. На вопрос про «мои РП» скажи об "
+        "этом и попроси уточнить, какой репозиторий считать основным. " + _WP_NO_INVENTION
     ),
     WP_LIST_UNAVAILABLE: (
         '\n\n<no_wp_data reason="temporarily_unavailable"/>\n'
