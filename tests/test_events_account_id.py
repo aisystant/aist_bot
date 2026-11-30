@@ -24,12 +24,12 @@ def wiring(monkeypatch):
     async def post_event(**kwargs):
         state.posted.append(kwargs)
 
-    async def get_consent(account_id):
+    async def get_tracking_consent(account_id):
         state.consent_lookup = account_id
         return state.consent
 
     monkeypatch.setattr("helpers.dual_write.resolve_ory_id_from_chat", resolve)
-    monkeypatch.setattr("db.queries.consent.get_consent", get_consent)
+    monkeypatch.setattr("db.queries.consent._get_tracking_consent", get_tracking_consent)
     monkeypatch.setattr(events, "_insert_legacy_event", insert_legacy)
     monkeypatch.setattr(events, "post_event", post_event)
     return state
@@ -70,7 +70,7 @@ async def test_opt_out_by_platform_account_writes_nothing(wiring):
 
 
 async def test_opt_in_row_is_read_as_dict_and_writes_event(wiring):
-    # get_consent returns a ConsentRow TypedDict, i.e. a plain dict at runtime.
+    # _get_tracking_consent returns a ConsentRow TypedDict, i.e. a plain dict at runtime.
     wiring.consent = {"account_id": ORY_ID, "opt_in": True, "scope": [], "opted_at": None}
 
     assert await events.log_event(42, "session_start") == 101
