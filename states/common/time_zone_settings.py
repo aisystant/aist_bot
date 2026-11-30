@@ -26,7 +26,9 @@ TYPE_CALLBACK = "tz_type"
 PICK_PREFIX = "tz_pick:"
 WAITING_FIELD = "time_zone"
 
-# Zones offered as buttons, west to east; any other IANA name can be typed.
+# Zones offered as buttons, west to east; any other IANA name can be typed. Append only: a
+# button on an old message carries a position in this list, so reordering would change what
+# it saves.
 COMMON_ZONES = (
     "America/New_York",
     "Europe/London",
@@ -82,7 +84,7 @@ def picker_keyboard(lang: str, now: Optional[datetime] = None) -> InlineKeyboard
 def picked_zone(callback_data: str) -> Optional[str]:
     """The zone a picker button stands for, or None for data no current button carries."""
     index = callback_data.removeprefix(PICK_PREFIX)
-    if not index.isdigit() or int(index) >= len(COMMON_ZONES):
+    if not (index.isascii() and index.isdigit()) or int(index) >= len(COMMON_ZONES):
         return None
     return COMMON_ZONES[int(index)]
 

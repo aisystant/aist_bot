@@ -68,6 +68,21 @@ class Trace:
         return (time.perf_counter() - self.start) * 1000
 
 
+# Callback data that stands for a personal setting (WP-262 F12: a time zone button carries its
+# position in the zone list, which still identifies the zone). Traces and logs keep only the prefix.
+PRIVATE_CALLBACK_PREFIXES = ("tz_pick:",)
+
+
+def callback_label(data: Optional[str]) -> str:
+    """Callback data as it may appear in traces and logs."""
+    if not data:
+        return "empty"
+    for prefix in PRIVATE_CALLBACK_PREFIXES:
+        if data.startswith(prefix):
+            return prefix + "*"
+    return data
+
+
 def start_trace(user_id: int, command: str, state: str) -> Trace:
     """Начать новый trace для текущего запроса."""
     trace = Trace(
