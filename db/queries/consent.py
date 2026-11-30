@@ -48,11 +48,33 @@ class ConsentRow(TypedDict):
 
 
 async def get_consent(account_id: str) -> Optional[ConsentRow]:
-    """Получить текущее состояние consent для account_id.
+    """Current consent of account_id.
+
+    A tracking_consent row decides when present (including a refusal, opt_in=false).
+    Without one, an active data_analysis grant in learning.consent_grant counts: from
+    WP-457 F10 to WP-578 F29 accepting consent wrote only there (55 accounts on
+    30.11.2026), and without this branch the bot treated them as not consenting.
 
     Returns:
-        ConsentRow или None, если строки нет (пользователь никогда не давал opt-in).
+        ConsentRow, or None when neither table holds a consent.
     """
+    row = await _get_tracking_consent(account_id)
+    if row is not None:
+        return row
+    return await _consent_from_data_analysis_grant(account_id)
+
+
+async def has_tracking_opt_out(account_id: str) -> bool:
+    """Explicit refusal (tracking_consent row with opt_in=false), legacy table only.
+
+    For the event-write filter: every refusal is written to tracking_consent
+    (opt_out_consent, revoke_consent), so a consent_grant query per event is not needed.
+    """
+    row = await _get_tracking_consent(account_id)
+    return row is not None and not row["opt_in"]
+
+
+async def _get_tracking_consent(account_id: str) -> Optional[ConsentRow]:
     pool = await get_consent_pool()
     async with pool.acquire() as conn:
         row = await conn.fetchrow(
@@ -63,6 +85,71 @@ async def get_consent(account_id: str) -> Optional[ConsentRow]:
         )
     if row is None:
         return None
+    return ConsentRow(
+        account_id=row["account_id"],
+        opt_in=row["opt_in"],
+        scope=list(row["scope"] or []),
+        opted_at=row["opted_at"],
+    )
+
+
+async def _consent_from_data_analysis_grant(account_id: str) -> Optional[ConsentRow]:
+    from db.connection import get_learning_pool
+    pool = await get_learning_pool()
+    async with pool.acquire() as conn:
+        granted_at = await conn.fetchval(
+            """
+            SELECT granted_at FROM learning.consent_grant
+            WHERE account_id = $1::uuid AND scope = 'data_analysis'
+              AND granted = true AND revoked_at IS NULL
+            ORDER BY granted_at DESC NULLS LAST
+            LIMIT 1
+            """,
+            account_id,
+        )
+    if granted_at is None:
+        return None
+    return ConsentRow(
+        account_id=account_id,
+        opt_in=True,
+        scope=list(DEFAULT_SCOPE),
+        opted_at=granted_at,
+    )
+
+
+async def opt_out_consent(account_id: str, scope: list[str]) -> ConsentRow:
+    """Opt-out: a refusal row in tracking_consent and a revoked data_analysis grant.
+
+    The nightly stage recount (activity-hub stage_evaluator) takes consent from
+    consent_grant; without the revoke an opt-out in the bot would not stop it.
+    learning-context-service rejects revokes (grant_consent requires agreed=true),
+    so this writes directly, as revoke_consent already does. One transaction: a
+    refusal row without the revoke could not be retried (the handlers then answer
+    "already revoked").
+    """
+    pool = await get_consent_pool()
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            await conn.execute(
+                """UPDATE learning.consent_grant
+                   SET granted = FALSE, revoked_at = NOW()
+                   WHERE account_id = $1::uuid AND scope = 'data_analysis'
+                     AND granted = TRUE AND revoked_at IS NULL""",
+                account_id,
+            )
+            # L2-PRIVACY: account_id is the PRIMARY KEY, ON CONFLICT hits the same row.
+            row = await conn.fetchrow(
+                """INSERT INTO learning.tracking_consent (account_id, opt_in, scope, opted_at)
+                   VALUES ($1::uuid, FALSE, $2, NOW())
+                   ON CONFLICT (account_id) DO UPDATE
+                       SET opt_in = FALSE,
+                           scope = EXCLUDED.scope,
+                           opted_at = COALESCE(tracking_consent.opted_at, EXCLUDED.opted_at)
+                   RETURNING account_id::text, opt_in, scope, opted_at""",
+                account_id,
+                scope,
+            )
+    logger.info("[consent] opt-out scope_count=%d", len(scope))
     return ConsentRow(
         account_id=row["account_id"],
         opt_in=row["opt_in"],

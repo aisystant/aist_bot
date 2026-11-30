@@ -21,7 +21,7 @@ wp: WP-188 (Ф17 + Ф17.10)
 | Команда | `/consent`, `/consent opt-in`, `/consent opt-out`, `/consent revoke` |
 | Вид | Вспомогательная (B) — inline callbacks через `edit_text`, без FSM |
 | Файлы | [`handlers/consent.py`](../../../handlers/consent.py), [`db/queries/consent.py`](../../../db/queries/consent.py) |
-| БД | Neon `learning.tracking_consent` (миграция 109+113); writer-pool через роль `consent_writer` (`CONSENT_URL` env) |
+| БД | Neon `learning.tracking_consent` (миграция 109+113, writer-pool через роль `consent_writer`, `CONSENT_URL` env) и `learning.consent_grant` (data_analysis пишет learning-context-service через шлюз, text_analysis и отзывы — бот). Чтение: строка `tracking_consent` решает, без неё — активное `data_analysis` в `consent_grant` (WP-578 Ф29, 30.11.2026) |
 | Privacy | B8.0 v1.0, https://system-school.ru/iwe/privacy (WP-212) |
 | Доступ | T1+ (требуется привязка LMS-аккаунта `aisystant_suser_id`, иначе нет `account_id`) |
 
@@ -34,13 +34,13 @@ wp: WP-188 (Ф17 + Ф17.10)
 2. /start → онбординг → /link (если ещё нет) → resolve account_id (Ory UUID из persona.ory_identity)
 3. /consent (или кнопка «📊 Согласие на трекинг» в /start) → status экран
 4. /consent opt-in (или кнопка «Дать согласие») → privacy-экран + кнопка [✅ Принять]
-5. callback consent_accept → UPSERT learning.tracking_consent (account_id, opt_in=TRUE, scope, opted_at=now)
+5. callback consent_accept → шлюз grant_consent(data_analysis) → consent_grant; бот пишет text_analysis в consent_grant и зеркалит opt_in=TRUE в learning.tracking_consent
    ↓
 6. Подтверждение пользователю: «✅ Согласие зафиксировано. Следующий пересчёт ступени — 04:35 МСК.»
 7. Ночью 04:35 МСК — systemd-timer `iwe-stage-evaluator` на tsekh-1:
    ↓
 8. stage_evaluator (FORM.089 §5):
-     a. SELECT account_id FROM learning.tracking_consent WHERE opt_in=TRUE
+     a. Согласившиеся: data_analysis в learning.consent_grant решает; tracking_consent.opt_in — только у кого строк нового нет (activity-hub CONSENTED_ACCOUNTS_SQL, WP-578 Ф29)
      b. Читает M1/M2/M4/W метрики из public.domain_event + learning.w_reflections за окно
      c. Вычисляет stage_raw (рубрики PD.FORM.089 §4)
      d. INSERT INTO learning.stage_transitions (UNIQUE на account_id+to_stage, ON CONFLICT DO NOTHING)
@@ -56,7 +56,7 @@ wp: WP-188 (Ф17 + Ф17.10)
 |--------------------|--------|------|
 | `/consent` | Status экран: opt-in/opt-out/нет, дата, scope, сводка событий 30d | `handlers/consent.py:186` |
 | `/consent opt-in` | Privacy-текст + inline [✅ Принять] | там же |
-| `/consent opt-out` | UPDATE `opt_in=FALSE` (история сохранена, `opted_at` не трогается) | `db/queries/consent.py:80` (COALESCE) |
+| `/consent opt-out` | `opt_out_consent`: `tracking_consent.opt_in=FALSE` (история сохранена, `opted_at` не трогается) и отзыв `data_analysis` в `consent_grant` — иначе ночной пересчёт ступени продолжал бы считать (WP-578 Ф29) | `db/queries/consent.py` (`opt_out_consent`) |
 | `/consent revoke` | Двухшаговое подтверждение → отзыв: `consent_grant` получает `granted=false, revoked_at`, в `tracking_consent` остаётся строка-отказ (`opt_in=false`, пустой scope) вместо удаления — WP-5 Ф74, 11.11.2026: удаление стирало единственный след отказа, и сборщик двойника, считающий подписчиков согласившимися, начинал учитывать человека снова | `handlers/consent.py` (`on_consent_revoke_confirm`), `db/queries/consent.py` (`revoke_consent`) |
 | `consent_accept` | UPSERT с opt_in=TRUE через gateway; после подтверждения — ровно один следующий CTA: «🎓 Освоиться» (если открыт разрыв Х2/Х3, WP-406) или экран «С чего начнём?» (WP-349 Ф16б) — взаимоисключающе | `handlers/consent.py:498` |
 | `consent_decline` | Без записи в БД; после отказа — «🎓 Освоиться», если открыт разрыв Х2/Х3 (WP-406) | `handlers/consent.py:589` |
