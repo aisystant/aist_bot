@@ -605,6 +605,7 @@ class ConsultationState(BaseState):
             'feed_status': getattr(user, 'feed_status', 'not_started'),
             'created_at': getattr(user, 'created_at', None),
             'onboarding_completed': getattr(user, 'onboarding_completed', False),
+            'timezone': getattr(user, 'timezone', None),
         }
 
     def _detect_service_intent(self, question: str) -> Optional[str]:
@@ -1215,7 +1216,8 @@ class ConsultationState(BaseState):
         typing_task = self._keep_typing(chat_id)
         try:
             result = await interlocutor_client.ask(
-                chat_id, question, session_ctx.get('consultation_history'), lang
+                chat_id, question, session_ctx.get('consultation_history'), lang,
+                timezone=self._user_to_dict(user).get('timezone'),
             )
         finally:
             typing_task.cancel()
@@ -1258,6 +1260,7 @@ class ConsultationState(BaseState):
         from engines.shared import interlocutor_client as ic
 
         turn_id = ic.make_turn_id(chat_id, turn_ref)
+        timezone = self._user_to_dict(user).get('timezone')  # the agent validates the zone (defect I-6)
         await self.send(user, t('consultation.thinking', lang))
         typing_task = self._keep_typing(chat_id)
         try:
@@ -1265,11 +1268,15 @@ class ConsultationState(BaseState):
                 if session_ctx.get('agent_thread_dirty') and await ic.forget(chat_id) == "forgotten":
                     # An earlier "forget" failed: the old thread is gone now, the new question starts clean.
                     session_ctx.pop('agent_thread_dirty', None)
-                result = await ic.turn(chat_id, question, None, lang, turn_id, send_history=False)
+                result = await ic.turn(
+                    chat_id, question, None, lang, turn_id, send_history=False, timezone=timezone
+                )
                 if result.kind == ic.KIND_RETRIABLE:
                     self._count("retry")
                     await asyncio.sleep(ic.RETRY_PAUSE_S)
-                    result = await ic.turn(chat_id, question, None, lang, turn_id, send_history=False)
+                    result = await ic.turn(
+                        chat_id, question, None, lang, turn_id, send_history=False, timezone=timezone
+                    )
         finally:
             typing_task.cancel()
         self._count("turn", result.ms)
