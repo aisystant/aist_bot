@@ -58,6 +58,42 @@ _last_call_error: contextvars.ContextVar[str] = contextvars.ContextVar(
 # Пропуск, который проживёт меньше, обновляется перед отправкой внешнему агенту (РП-262 Ф4)
 ACCESS_TOKEN_MIN_LIFETIME_S = 60
 
+# Outcomes of the person's time zone in the platform profile (WP-262 F12).
+TIME_ZONE_SET = "set"
+TIME_ZONE_UNSET = "unset"
+TIME_ZONE_SAVED = "saved"
+TIME_ZONE_INVALID = "invalid"
+TIME_ZONE_NO_ACCESS = "no_access"
+TIME_ZONE_UNAVAILABLE = "unavailable"
+
+# _call() codes meaning "this person has no usable platform pass", as opposed to a gateway failure.
+_NO_PASS_ERRORS = frozenset({"not_authorized", "token_expired", "no_subscription"})
+
+# The gateway refuses a signed-in person without a subscription or with a too low tier by
+# HTTP 200 + isError + plain text, without error_code. Stable parts of those texts
+# (gateway-mcp src/team-free.ts subscriptionRequiredText, src/tool-tiers.ts makeTierError).
+_ACCESS_REFUSAL_MARKERS = ("требуется активная подписка", "недоступна на твоём тире")
+
+
+def _time_zone_refusal(result: dict) -> str:
+    """Classify an isError result of set_person_time_zone."""
+    text = next(
+        (item.get("text") or "" for item in result.get("content", [])
+         if isinstance(item, dict) and item.get("type") == "text"),
+        "",
+    )
+    try:
+        body = json.loads(text)
+    except (TypeError, ValueError):
+        body = None
+    if isinstance(body, dict) and body.get("error") == "invalid_time_zone":
+        return TIME_ZONE_INVALID
+    if result.get("error_code") == "auth" or any(marker in text for marker in _ACCESS_REFUSAL_MARKERS):
+        return TIME_ZONE_NO_ACCESS
+    logger.warning("Gateway: set_person_time_zone refused")
+    return TIME_ZONE_UNAVAILABLE
+
+
 class GatewayMCPClient:
     """Клиент для Gateway MCP с per-user Ory auth.
 
@@ -900,6 +936,39 @@ class GatewayMCPClient:
         if isinstance(data, list):
             return data
         return []
+
+    async def person_time_zone(self, telegram_user_id: int) -> tuple:
+        """The person's own IANA zone from the platform profile (gateway tool person_time_zone,
+        WP-262 F12). Returns (TIME_ZONE_SET, name), (TIME_ZONE_UNSET, None),
+        (TIME_ZONE_NO_ACCESS, None) or (TIME_ZONE_UNAVAILABLE, None)."""
+        result = await self._call("person_time_zone", {}, telegram_user_id, timeout=5, best_effort=True)
+        if result is None:
+            code = _last_call_error.get()
+            return (TIME_ZONE_NO_ACCESS if code in _NO_PASS_ERRORS else TIME_ZONE_UNAVAILABLE), None
+        parsed = None if result.get("isError") else self._parse_text_content(result)
+        if not isinstance(parsed, dict) or "time_zone" not in parsed:
+            logger.warning("Gateway: person_time_zone gave no zone field")
+            return TIME_ZONE_UNAVAILABLE, None
+        name = parsed["time_zone"]
+        if isinstance(name, str) and name:
+            return TIME_ZONE_SET, name
+        return TIME_ZONE_UNSET, None
+
+    async def set_person_time_zone(self, telegram_user_id: int, name: str) -> str:
+        """Pass the person's choice to the platform, which validates and stores it (gateway tool
+        set_person_time_zone). Returns TIME_ZONE_SAVED, TIME_ZONE_INVALID, TIME_ZONE_NO_ACCESS
+        or TIME_ZONE_UNAVAILABLE."""
+        result = await self._call("set_person_time_zone", {"time_zone": name}, telegram_user_id, timeout=5)
+        if result is None:
+            code = _last_call_error.get()
+            return TIME_ZONE_NO_ACCESS if code in _NO_PASS_ERRORS else TIME_ZONE_UNAVAILABLE
+        if result.get("isError"):
+            return _time_zone_refusal(result)
+        parsed = self._parse_text_content(result)
+        if isinstance(parsed, dict) and parsed.get("saved") is True:
+            return TIME_ZONE_SAVED
+        logger.warning("Gateway: set_person_time_zone gave no confirmation")
+        return TIME_ZONE_UNAVAILABLE
 
     async def personal_write(self, source: str, path: str, content: str,
                              message: str, telegram_user_id: int) -> Optional[dict]:
