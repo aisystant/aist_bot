@@ -221,7 +221,7 @@ async def test_the_screen_shows_the_profile_zone():
     assert "Asia/Nicosia · UTC+" in text
 
 
-@pytest.mark.parametrize("data", ["tz_pick:99", "tz_pick:x", "tz_pick:-1", "tz_pick:Asia/Nicosia"])
+@pytest.mark.parametrize("data", ["tz_pick:99", "tz_pick:x", "tz_pick:-1", "tz_pick:Asia/Nicosia", "tz_pick:²"])
 def test_data_no_current_button_carries_picks_nothing(data):
     assert tz_screen.picked_zone(data) is None
 
@@ -257,3 +257,12 @@ async def test_the_zone_is_not_in_the_debug_line_of_the_save_call(caplog):
             pass  # the outcome does not matter here, only what was logged on the way
     assert "set_person_time_zone(<redacted>)" in caplog.text
     assert "Asia/Nicosia" not in caplog.text
+
+
+def test_traces_and_logs_keep_only_the_prefix_of_a_zone_button():
+    from core.tracing import PRIVATE_CALLBACK_PREFIXES, callback_label
+
+    assert tz_screen.PICK_PREFIX in PRIVATE_CALLBACK_PREFIXES
+    assert callback_label("tz_pick:7") == "tz_pick:*"
+    assert callback_label("upd_language") == "upd_language"
+    assert callback_label(None) == "empty"
