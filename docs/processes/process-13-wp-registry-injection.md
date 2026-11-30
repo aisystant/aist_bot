@@ -24,24 +24,36 @@
    - **Negation** (тематическое «что такое рп», «как устроена»…) → нет;
    - **Weak** (слово-РП + маркер списка «активные/сколько») → да ТОЛЬКО при
      личном сигнале («мои», «у меня»…).
-2. `consultation_tools.get_wp_registry(telegram_user_id)` (в
-   `handle_question_with_tools`, после `get_tools_for_tier`, перед вызовом
-   Claude, под `asyncio.wait_for(5s)`):
-   - `github_oauth.get_strategy_repo` → `github_strategy.read_file("docs/WP-REGISTRY.md")`
-     (паттерн `get_personal_claude_md`, кэш 5 мин);
-   - `parse_active_registry` оставляет активные строки (статус 🔄/⏳, без
-     `~~strikethrough~~`), берёт `# + P + Название + статус`.
-3. Инжекция в `system_prompt`:
-   - реестр получен → секция «РЕЕСТР РАБОЧИХ ПРОДУКТОВ … отвечай ТОЛЬКО из списка»;
-   - реестр пуст / нет `strategy_repo` → `<no_wp_data/>` + hard rule «не выдумывать РП».
+2. `question_handler._wp_registry_prompt_for(telegram_user_id)` (in
+   `handle_question_with_tools`, after `get_tools_for_tier`, before the Claude call,
+   under `asyncio.wait_for(5s)`) — WP-262 wave 0: the bot no longer reads GitHub
+   with its own OAuth token. It calls the platform tool `personal_wp_list` through
+   the gateway with the person's own pass (`gateway_mcp.personal_wp_list`,
+   best-effort read). The platform finds the governance repository and parses
+   `docs/WP-REGISTRY.md` itself; rows are `{wp, status, priority, title, progress?}`.
+3. `wp_registry_prompt(outcome, rows)` adds one block to `system_prompt`:
+   - rows present → «РЕЕСТР РАБОЧИХ ПРОДУКТОВ … отвечай ТОЛЬКО из списка»
+     (`wp_query_detector.format_wp_rows`: number + priority + status + title);
+   - registry read, no active rows → `<wp_registry_empty/>`;
+   - no valid platform access (not signed in, pass expired, `auth` error, or
+     the gateway's plain-text refusal for a missing subscription or a too low
+     tier) → `<no_wp_data reason="no_access"/>`: sign in again or check the
+     subscription;
+   - signed in, but no connected source holds the registry →
+     `<no_wp_data reason="no_registry"/>`;
+   - the registry is in more than one connected source (`source_ambiguous`) →
+     `<no_wp_data reason="ambiguous_source"/>`: ask the person which
+     repository is the main one;
+   - gateway error / timeout / unexpected answer →
+     `<no_wp_data reason="temporarily_unavailable"/>`.
+   Every `<no_wp_data …/>` block keeps the hard rule «do not invent WPs».
 
-### Гейт — strategy_repo, не ЦД
+### Access axis — the platform pass, not GitHub
 
-Реестр живёт в GitHub (`strategy_repo`), это ось, независимая от ЦД. Гейтить
-по `has_digital_twin` нельзя (T3 = github без ЦД тоже имеет реестр).
-`get_wp_registry` сам возвращает `""` при отсутствии `strategy_repo` —
-обычный пользователь без governance-репо честно получает «нет доступа», а не
-выдуманный список.
+Before WP-262 wave 0 the gate was the bot's GitHub OAuth connection
+(`strategy_repo`). Now it is the person's platform pass: a T3 user with a bot
+GitHub OAuth connection but without a platform sign-in honestly gets
+"no access" instead of a list read with the bot's token.
 
 ## Граница знаний
 
@@ -51,4 +63,6 @@ Anti-hallucination): нет реальных данных → честный о�
 ## Тесты
 
 `tests/test_wp_query_detector.py` — Strong / Weak / Negation / PERSONAL_SIGNALS +
-парсер (активные/исключение done/strip markdown/max_rows).
+`format_wp_rows`. `tests/test_wp_registry_gateway.py` — the outcomes of
+`personal_wp_list` and their distinct prompt markers; the question path never
+calls `github_strategy`.

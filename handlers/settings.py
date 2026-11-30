@@ -557,8 +557,9 @@ async def on_upd_mode(callback: CallbackQuery, state: FSMContext):
         except Exception as e:
             logger.error(f"Error routing upd_mode via SM: {e}")
 
-    # Fallback (SM inactive or routing failed): the legacy mode_* buttons have no
-    # handlers (WP-262 F3a, wave 0b), so point the user to /mode instead.
+    # Fallback (SM inactive or routing failed): do not draw the legacy mode_* buttons.
+    # On the state-machine path they only get "the button is outdated"
+    # (handlers/stale_mode_buttons.py, WP-262 wave 0b), so point the user to /mode instead.
     await state.clear()
     lang = intern.get('language', 'ru') if intern else 'ru'
     await callback.message.edit_text(

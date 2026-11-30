@@ -35,7 +35,11 @@ def setup_routers(dp: Dispatcher):
         dp.include_router(mode_router)
         logger.info("✓ Подключен mode_router (/mode) [legacy]")
     else:
-        logger.info("⏭ mode_router пропущен (USE_STATE_MACHINE=true)")
+        # WP-262 wave 0b: old mode_* buttons in chat history get "the button is outdated"
+        # instead of an endless spinner. Mounted first, in place of the legacy router.
+        from handlers.stale_mode_buttons import stale_mode_router
+        dp.include_router(stale_mode_router)
+        logger.info("⏭ mode_router пропущен (USE_STATE_MACHINE=true), stale mode_* buttons answered")
 
     # Роутер режима Лента (только если State Machine выключен)
     if not USE_STATE_MACHINE:

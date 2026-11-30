@@ -154,8 +154,13 @@ async def turn(
     turn_id: str,
     *,
     send_history: bool,
+    timezone: Optional[str] = None,
 ) -> TurnResult:
-    """One agent turn with a classified result. `turn_id` is given by the caller so a retry reuses it."""
+    """One agent turn with a classified result. `turn_id` is given by the caller so a retry reuses it.
+
+    `timezone` is the person's IANA zone from the profile; it is forwarded only when it is a non-empty
+    string (the agent validates it), so a profile without a zone sends no field at all.
+    """
     from clients.gateway_mcp import gateway_mcp
 
     url = os.getenv("INTERLOCUTOR_URL", "").strip()
@@ -179,6 +184,8 @@ async def turn(
         "language": language if language in ("ru", "en", "es", "fr") else "en",
         "budget_s": BUDGET_S,
     }
+    if isinstance(timezone, str) and timezone.strip():
+        payload["timezone"] = timezone.strip()
     if send_history:
         payload["history"] = build_history(history_pairs)
     started = time.monotonic()
@@ -197,12 +204,14 @@ async def ask(
     question: str,
     history_pairs: Optional[List[Dict[str, str]]],
     language: str,
+    timezone: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """Прежний вызов (режим выпуска А выключен). Возвращает ответ агента при коде «answer» с текстом, а также
     сообщение агента, которое нельзя подменять другим ответом (fallback_allowed=false: например, ключ человека
     к модели отклонён и любой другой ответ оплатила бы платформа). Иначе None."""
     result = await turn(
-        chat_id, question, history_pairs, language, make_turn_id(chat_id), send_history=True
+        chat_id, question, history_pairs, language, make_turn_id(chat_id), send_history=True,
+        timezone=timezone,
     )
     if result.kind in (KIND_ANSWER, KIND_AGENT_MESSAGE):
         return result.data
