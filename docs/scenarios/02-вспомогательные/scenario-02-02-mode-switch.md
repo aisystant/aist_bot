@@ -323,6 +323,18 @@ _ИИ предлагает темы, вы выбираете что изучат
 
 ---
 
+## Stale mode buttons on the state-machine path (WP-262 wave 0b)
+
+With `USE_STATE_MACHINE=true` (default) the legacy `mode_router` of `engines/mode_selector.py` is
+not mounted; `/mode` opens the state-machine screen `common.mode_select`. Old `[📚 Марафон]` /
+`[🌊 Лента]` / training buttons (`mode_marathon`, `mode_feed`, `mode_training`) still sit in chat
+history. A press on one gets a short answer «Эта кнопка устарела. Откройте меню или используйте
+/mode.» (`fsm.mode_button_outdated`) instead of an endless spinner; the FSM state is not changed.
+The router is mounted by `engines/integration.setup_routers()` in place of the legacy router, first
+among all routers.
+
+---
+
 ## 9. Ключевые файлы
 
 | Файл | Назначение |
@@ -332,6 +344,7 @@ _ИИ предлагает темы, вы выбираете что изучат
 | `db/models.py` | Структура таблицы interns |
 | `db/queries/users.py` | get_intern, update_intern |
 | `engines/feed/engine.py` | FeedEngine |
+| `handlers/stale_mode_buttons.py` | State-machine path: old `mode_*` buttons answer «Эта кнопка устарела…» (WP-262 wave 0b) |
 
 ---
 
@@ -341,3 +354,4 @@ _ИИ предлагает темы, вы выбираете что изучат
 |------|-----------|
 | 2026-01-22 | Создание документа |
 | 2026-01-22 | Добавлена кнопка «Продолжить обучение» при активации Марафона |
+| 2026-11-30 | Stale `mode_*` buttons on the state-machine path answer «кнопка устарела» (WP-262 wave 0b) |

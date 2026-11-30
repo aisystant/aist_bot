@@ -553,7 +553,7 @@ class ConsultationState(BaseState):
         DP.ARCH.002:
         - T1 Expert: нет GitHub, нет ЦД
         - T2 Mentor: есть ЦД (без GitHub)
-        - T3 Co-thinker: есть GitHub (+ personal CLAUDE.md)
+        - T3 Co-thinker: есть GitHub (the personal CLAUDE.md is no longer read, WP-262 wave 0)
         - T4 Architect: reserved (= T3 пока нет tools)
         """
         if not user_chat_id:
@@ -605,6 +605,7 @@ class ConsultationState(BaseState):
             'feed_status': getattr(user, 'feed_status', 'not_started'),
             'created_at': getattr(user, 'created_at', None),
             'onboarding_completed': getattr(user, 'onboarding_completed', False),
+            'timezone': getattr(user, 'timezone', None),
         }
 
     def _detect_service_intent(self, question: str) -> Optional[str]:
@@ -999,7 +1000,7 @@ class ConsultationState(BaseState):
 
                 # Определяем тир (DP.ARCH.002)
                 user_chat_id = self._get_chat_id(user)
-                tier, has_github, has_dt = await self._detect_tier(user_chat_id)
+                tier, _, has_dt = await self._detect_tier(user_chat_id)
 
                 # UITier для контекста (anti-hallucination: Claude должен знать точный тир)
                 from core.tier_detector import detect_ui_tier
@@ -1033,15 +1034,13 @@ class ConsultationState(BaseState):
 
                 from engines.shared import handle_question_with_tools
                 from engines.shared.consultation_tools import (
-                    get_personal_claude_md,
                     load_role_prompt,
                     get_role_footer,
                     ROLE_TRANSITION,
                 )
 
-                personal_claude = ""
-                if has_github:
-                    personal_claude = await get_personal_claude_md(user_chat_id)
+                # WP-262 wave 0: the personal CLAUDE.md is no longer read from GitHub with the
+                # bot's token; the platform agent path does not use it either.
 
                 # DP.D.044: Role routing — detect if question needs Navigator or Diagnostician
                 # WP-156: force_role applies to the FIRST question in /navigator session,
@@ -1097,7 +1096,6 @@ class ConsultationState(BaseState):
                     context_topic=context_topic,
                     bot_context=bot_context,
                     has_digital_twin=has_dt,
-                    personal_claude_md=personal_claude,
                     tier=tier,
                     is_refinement=is_refinement,
                     conversation_messages=history_messages,
@@ -1215,7 +1213,8 @@ class ConsultationState(BaseState):
         typing_task = self._keep_typing(chat_id)
         try:
             result = await interlocutor_client.ask(
-                chat_id, question, session_ctx.get('consultation_history'), lang
+                chat_id, question, session_ctx.get('consultation_history'), lang,
+                timezone=self._user_to_dict(user).get('timezone'),
             )
         finally:
             typing_task.cancel()
@@ -1258,6 +1257,7 @@ class ConsultationState(BaseState):
         from engines.shared import interlocutor_client as ic
 
         turn_id = ic.make_turn_id(chat_id, turn_ref)
+        timezone = self._user_to_dict(user).get('timezone')  # the agent validates the zone (defect I-6)
         await self.send(user, t('consultation.thinking', lang))
         typing_task = self._keep_typing(chat_id)
         try:
@@ -1265,11 +1265,15 @@ class ConsultationState(BaseState):
                 if session_ctx.get('agent_thread_dirty') and await ic.forget(chat_id) == "forgotten":
                     # An earlier "forget" failed: the old thread is gone now, the new question starts clean.
                     session_ctx.pop('agent_thread_dirty', None)
-                result = await ic.turn(chat_id, question, None, lang, turn_id, send_history=False)
+                result = await ic.turn(
+                    chat_id, question, None, lang, turn_id, send_history=False, timezone=timezone
+                )
                 if result.kind == ic.KIND_RETRIABLE:
                     self._count("retry")
                     await asyncio.sleep(ic.RETRY_PAUSE_S)
-                    result = await ic.turn(chat_id, question, None, lang, turn_id, send_history=False)
+                    result = await ic.turn(
+                        chat_id, question, None, lang, turn_id, send_history=False, timezone=timezone
+                    )
         finally:
             typing_task.cancel()
         self._count("turn", result.ms)

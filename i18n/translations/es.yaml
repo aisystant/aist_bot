@@ -578,6 +578,7 @@ fsm:
   new_user_start: "¡Hola! Para comenzar, usa /start"
   error_try_learn: "Ocurrió un error. Intenta /learn"
   button_expired: "El botón ha expirado. Usa /learn para continuar."
+  mode_button_outdated: "Este botón está obsoleto. Abre el menú o usa /mode."
   see_you_later: "¡Te espero a las {time}! O /learn"
 
 loading:
