@@ -61,10 +61,13 @@ ACCESS_TOKEN_MIN_LIFETIME_S = 60
 # Outcomes of the person's time zone in the platform profile (WP-262 F12).
 TIME_ZONE_SET = "set"
 TIME_ZONE_UNSET = "unset"
+TIME_ZONE_INVALID_STORED = "invalid_stored"
 TIME_ZONE_SAVED = "saved"
 TIME_ZONE_INVALID = "invalid"
 TIME_ZONE_NO_ACCESS = "no_access"
 TIME_ZONE_UNAVAILABLE = "unavailable"
+
+_REDACTED_ARGUMENT_TOOLS = frozenset({"set_person_time_zone"})
 
 # _call() codes meaning "this person has no usable platform pass", as opposed to a gateway failure.
 _NO_PASS_ERRORS = frozenset({"not_authorized", "token_expired", "no_subscription"})
@@ -76,7 +79,7 @@ _ACCESS_REFUSAL_MARKERS = ("требуется активная подписка
 
 
 def _time_zone_refusal(result: dict) -> str:
-    """Classify an isError result of set_person_time_zone."""
+    """Classify an isError result of person_time_zone or set_person_time_zone."""
     text = next(
         (item.get("text") or "" for item in result.get("content", [])
          if isinstance(item, dict) and item.get("type") == "text"),
@@ -88,9 +91,10 @@ def _time_zone_refusal(result: dict) -> str:
         body = None
     if isinstance(body, dict) and body.get("error") == "invalid_time_zone":
         return TIME_ZONE_INVALID
-    if result.get("error_code") == "auth" or any(marker in text for marker in _ACCESS_REFUSAL_MARKERS):
+    not_signed_in = isinstance(body, dict) and body.get("error") == "User not authenticated"
+    if not_signed_in or result.get("error_code") == "auth" or any(marker in text for marker in _ACCESS_REFUSAL_MARKERS):
         return TIME_ZONE_NO_ACCESS
-    logger.warning("Gateway: set_person_time_zone refused")
+    logger.warning("Gateway: time zone tool refused")
     return TIME_ZONE_UNAVAILABLE
 
 
@@ -643,7 +647,9 @@ class GatewayMCPClient:
         except ImportError:
             pass
 
-        logger.debug(f"Gateway: {tool_name}({arguments}), user={telegram_user_id}")
+        # Arguments of personal settings (the time zone) are not written even at DEBUG.
+        shown = "<redacted>" if tool_name in _REDACTED_ARGUMENT_TOOLS else arguments
+        logger.debug(f"Gateway: {tool_name}({shown}), user={telegram_user_id}")
 
         session = await self._get_session()
         last_error = None
@@ -945,13 +951,18 @@ class GatewayMCPClient:
         if result is None:
             code = _last_call_error.get()
             return (TIME_ZONE_NO_ACCESS if code in _NO_PASS_ERRORS else TIME_ZONE_UNAVAILABLE), None
-        parsed = None if result.get("isError") else self._parse_text_content(result)
+        if result.get("isError"):
+            refusal = _time_zone_refusal(result)
+            return (TIME_ZONE_NO_ACCESS if refusal == TIME_ZONE_NO_ACCESS else TIME_ZONE_UNAVAILABLE), None
+        parsed = self._parse_text_content(result)
         if not isinstance(parsed, dict) or "time_zone" not in parsed:
             logger.warning("Gateway: person_time_zone gave no zone field")
             return TIME_ZONE_UNAVAILABLE, None
         name = parsed["time_zone"]
         if isinstance(name, str) and name:
             return TIME_ZONE_SET, name
+        if parsed.get("invalid_stored") is True:
+            return TIME_ZONE_INVALID_STORED, None
         return TIME_ZONE_UNSET, None
 
     async def set_person_time_zone(self, telegram_user_id: int, name: str) -> str:

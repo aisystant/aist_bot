@@ -1187,6 +1187,10 @@ settings:
     ru: "Сейчас: {zone}"
     en: "Now: {zone}"
 
+  time_zone_invalid_stored:
+    ru: "Сохранённый пояс не распознан, поэтому время считается по Москве. Выбери пояс заново."
+    en: "The saved time zone is not recognised, so times follow Moscow. Please pick your zone again."
+
   time_zone_unset:
     ru: "Пояс не задан, поэтому время считается по Москве."
     en: "No time zone is set, so times follow Moscow."
@@ -1196,8 +1200,8 @@ settings:
     en: "Could not reach the platform. Please try a bit later."
 
   time_zone_no_access:
-    ru: "Чтобы задать пояс, войди в аккаунт МИМ с подпиской."
-    en: "Sign in with a subscribed MIM account to set your time zone."
+    ru: "Чтобы задать пояс, войди в аккаунт МИМ."
+    en: "Sign in with your MIM account to set your time zone."
 
   time_zone_choose:
     ru: "Выбери свой пояс или напиши его название. Он нужен, чтобы ассистент знал твои дату и время."

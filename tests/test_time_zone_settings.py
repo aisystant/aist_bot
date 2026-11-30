@@ -57,7 +57,9 @@ async def _run(method, result, error_code="ok", *args):
     [
         (_text_result({"time_zone": "Asia/Nicosia"}), "ok", (gw.TIME_ZONE_SET, "Asia/Nicosia")),
         (_text_result({"time_zone": None}), "ok", (gw.TIME_ZONE_UNSET, None)),
+        (_text_result({"time_zone": None, "invalid_stored": True}), "ok", (gw.TIME_ZONE_INVALID_STORED, None)),
         (_text_result({"error": "unavailable"}, isError=True), "ok", (gw.TIME_ZONE_UNAVAILABLE, None)),
+        (_text_result({"error": "User not authenticated"}, isError=True), "ok", (gw.TIME_ZONE_NO_ACCESS, None)),
         (_text_result({"unexpected": 1}), "ok", (gw.TIME_ZONE_UNAVAILABLE, None)),
         (None, "not_authorized", (gw.TIME_ZONE_NO_ACCESS, None)),
         (None, "http_error", (gw.TIME_ZONE_UNAVAILABLE, None)),
@@ -100,11 +102,14 @@ def test_labels_show_the_offset_of_today_including_summer_time():
     assert tz_screen.zone_label("Asia/Kolkata", WINTER) == "Asia/Kolkata · UTC+5:30"
 
 
-def test_every_offered_zone_fits_a_button_and_is_a_real_zone():
+def test_buttons_carry_a_position_never_the_zone_name():
     keyboard = tz_screen.picker_keyboard("ru", WINTER)
-    picks = [b.callback_data for row in keyboard.inline_keyboard for b in row
-             if b.callback_data.startswith(tz_screen.PICK_PREFIX)]
-    assert [p.removeprefix(tz_screen.PICK_PREFIX) for p in picks] == list(tz_screen.COMMON_ZONES)
+    data = [b.callback_data for row in keyboard.inline_keyboard for b in row]
+    picks = [d for d in data if d.startswith(tz_screen.PICK_PREFIX)]
+    # Callback data reaches request traces and logs: no zone name may be in it.
+    assert not any(name in d for d in data for name in tz_screen.COMMON_ZONES)
+    assert not any("/" in d for d in data)
+    assert [tz_screen.picked_zone(p) for p in picks] == list(tz_screen.COMMON_ZONES)
     assert all(len(p.encode()) <= 64 for p in picks)  # Telegram limit for callback data
     last_rows = [row[0].callback_data for row in keyboard.inline_keyboard[-2:]]
     assert last_rows == [tz_screen.TYPE_CALLBACK, "settings_back_to_menu"]
@@ -115,6 +120,7 @@ def test_every_offered_zone_fits_a_button_and_is_a_real_zone():
     [
         (gw.TIME_ZONE_SET, "Asia/Nicosia", "Asia/Nicosia · UTC+"),
         (gw.TIME_ZONE_UNSET, None, "по Москве"),
+        (gw.TIME_ZONE_INVALID_STORED, None, "не распознан"),
         (gw.TIME_ZONE_NO_ACCESS, None, "войди в аккаунт"),
         (gw.TIME_ZONE_UNAVAILABLE, None, "Попробуй чуть позже"),
     ],
@@ -184,7 +190,8 @@ async def test_a_zone_button_passes_the_choice_to_the_platform():
     gateway.set_person_time_zone = AsyncMock(return_value=gw.TIME_ZONE_SAVED)
     with patch("clients.gateway_mcp.gateway_mcp", gateway), \
          patch("db.queries.events.log_event", AsyncMock()) as log_event:
-        await state.handle_callback(user, _callback(tz_screen.PICK_PREFIX + "Asia/Nicosia"))
+        index = tz_screen.COMMON_ZONES.index("Asia/Nicosia")
+        await state.handle_callback(user, _callback(f"{tz_screen.PICK_PREFIX}{index}"))
     gateway.set_person_time_zone.assert_awaited_once_with(USER, "Asia/Nicosia")
     assert "Пояс сохранён: Asia/Nicosia" in state.send.call_args[0][1]
     # The log names the setting and its outcome, never the zone.
@@ -212,3 +219,41 @@ async def test_the_screen_shows_the_profile_zone():
         await state.handle_callback(user, callback)
     text = callback.message.edit_text.call_args[0][0]
     assert "Asia/Nicosia · UTC+" in text
+
+
+@pytest.mark.parametrize("data", ["tz_pick:99", "tz_pick:x", "tz_pick:-1", "tz_pick:Asia/Nicosia"])
+def test_data_no_current_button_carries_picks_nothing(data):
+    assert tz_screen.picked_zone(data) is None
+
+
+async def test_a_stale_button_reopens_the_screen_instead_of_saving():
+    state, user = _state_and_user()
+    gateway = MagicMock()
+    gateway.person_time_zone = AsyncMock(return_value=(gw.TIME_ZONE_UNSET, None))
+    gateway.set_person_time_zone = AsyncMock()
+    with patch("clients.gateway_mcp.gateway_mcp", gateway):
+        await state.handle_callback(user, _callback("tz_pick:99"))
+    gateway.set_person_time_zone.assert_not_awaited()
+    gateway.person_time_zone.assert_awaited_once()
+
+
+def test_an_unloadable_stored_name_still_renders_the_screen():
+    # Linux refuses wrong-case names; the picker must still be shown so the person can fix it.
+    assert tz_screen.zone_label("Mars/Olympus", WINTER) == "Mars/Olympus"
+    assert "Mars/Olympus" in tz_screen.screen_text("ru", gw.TIME_ZONE_SET, "Mars/Olympus")
+
+
+async def test_the_zone_is_not_in_the_debug_line_of_the_save_call(caplog):
+    import logging
+
+    caplog.set_level(logging.DEBUG, logger="clients.gateway_mcp")
+    client = gw.GatewayMCPClient("https://gw.test/mcp")
+    # A pass is found, so the call reaches its debug line; the session then fails.
+    with patch.object(client, "_get_access_token", return_value="pass"), \
+         patch.object(client, "_get_session", AsyncMock(side_effect=RuntimeError("no network"))):
+        try:
+            await client.set_person_time_zone(USER, "Asia/Nicosia")
+        except RuntimeError:
+            pass  # the outcome does not matter here, only what was logged on the way
+    assert "set_person_time_zone(<redacted>)" in caplog.text
+    assert "Asia/Nicosia" not in caplog.text

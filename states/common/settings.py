@@ -264,7 +264,10 @@ class SettingsState(BaseState):
             return await self._show_time_zone(user, callback)
 
         if data.startswith(tz_screen.PICK_PREFIX):
-            return await self._save_time_zone(user, data.removeprefix(tz_screen.PICK_PREFIX))
+            picked = tz_screen.picked_zone(data)
+            if picked is None:  # a button from an older list
+                return await self._show_time_zone(user, callback)
+            return await self._save_time_zone(user, picked)
 
         if data == tz_screen.TYPE_CALLBACK:
             return await self._ask_time_zone(user, callback)
