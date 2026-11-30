@@ -169,12 +169,12 @@ async def _record_event(
 async def _tracking_opted_out(account_id: str, user_id: int, event_type: str) -> bool:
     """WP-253 consent guard. Fail-open on lookup errors."""
     try:
-        from db.queries.consent import get_consent
-        consent = await get_consent(account_id)
+        from db.queries.consent import has_tracking_opt_out
+        opted_out = await has_tracking_opt_out(account_id)
     except Exception as e:
         logger.warning(f"[Events] consent check failed for {user_id}: {e}")
         return False
-    if consent and not consent["opt_in"]:
+    if opted_out:
         logger.info(f"[Events] skip {event_type} for {user_id}: tracking consent opt_out")
         return True
     return False
