@@ -30,6 +30,6 @@ stale_mode_router = Router(name="stale_mode_buttons")
 @stale_mode_router.callback_query(F.data.in_(STALE_MODE_BUTTONS))
 async def on_stale_mode_button(callback: CallbackQuery) -> None:
     """Answer a press on a legacy mode_* button: it is outdated, use the menu or /mode."""
-    logger.info(f"[StaleModeButton] {callback.data} from user {callback.from_user.id}")
+    logger.info(f"[StaleModeButton] answered {callback.data}")  # no user id in the log
     lang = coerce_ui_lang(detect_language(callback.from_user.language_code))
     await callback.answer(t('fsm.mode_button_outdated', lang))
