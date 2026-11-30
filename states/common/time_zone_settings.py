@@ -7,12 +7,13 @@ reads it there itself, so the bot keeps no zone of its own and sends none to the
 
 from datetime import datetime, timezone
 from typing import Optional
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from clients.gateway_mcp import (
     TIME_ZONE_INVALID,
+    TIME_ZONE_INVALID_STORED,
     TIME_ZONE_NO_ACCESS,
     TIME_ZONE_SAVED,
     TIME_ZONE_SET,
@@ -51,8 +52,13 @@ COMMON_ZONES = (
 
 
 def zone_label(name: str, now: datetime) -> str:
-    """`Europe/Moscow · UTC+3`: the offset at `now`, so summer time shows as it is today."""
-    offset = now.astimezone(ZoneInfo(name)).utcoffset()
+    """`Europe/Moscow · UTC+3`: the offset at `now`, so summer time shows as it is today. A
+    name this host cannot load is shown as it is, so the screen still offers the choice."""
+    try:
+        zone = ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError, OSError):
+        return name
+    offset = now.astimezone(zone).utcoffset()
     minutes = int(offset.total_seconds() // 60) if offset is not None else 0
     hours, rest = divmod(abs(minutes), 60)
     sign = "+" if minutes >= 0 else "-"
@@ -61,14 +67,24 @@ def zone_label(name: str, now: datetime) -> str:
 
 def picker_keyboard(lang: str, now: Optional[datetime] = None) -> InlineKeyboardMarkup:
     moment = now or datetime.now(timezone.utc)
+    # The button carries the position in COMMON_ZONES, never the name: callback data is
+    # written to request traces and logs, and the zone must not be.
     zone_buttons = [
-        InlineKeyboardButton(text=zone_label(name, moment), callback_data=PICK_PREFIX + name)
-        for name in COMMON_ZONES
+        InlineKeyboardButton(text=zone_label(name, moment), callback_data=f"{PICK_PREFIX}{index}")
+        for index, name in enumerate(COMMON_ZONES)
     ]
     rows = [zone_buttons[i:i + 2] for i in range(0, len(zone_buttons), 2)]
     rows.append([InlineKeyboardButton(text="✍️ " + t('settings.time_zone_type_btn', lang), callback_data=TYPE_CALLBACK)])
     rows.append([InlineKeyboardButton(text=t('buttons.back', lang), callback_data="settings_back_to_menu")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def picked_zone(callback_data: str) -> Optional[str]:
+    """The zone a picker button stands for, or None for data no current button carries."""
+    index = callback_data.removeprefix(PICK_PREFIX)
+    if not index.isdigit() or int(index) >= len(COMMON_ZONES):
+        return None
+    return COMMON_ZONES[int(index)]
 
 
 def screen_text(lang: str, outcome: str, name: Optional[str]) -> str:
@@ -77,6 +93,8 @@ def screen_text(lang: str, outcome: str, name: Optional[str]) -> str:
         current = t('settings.time_zone_current', lang, zone=zone_label(name, datetime.now(timezone.utc)))
     elif outcome == TIME_ZONE_UNSET:
         current = t('settings.time_zone_unset', lang)
+    elif outcome == TIME_ZONE_INVALID_STORED:
+        current = t('settings.time_zone_invalid_stored', lang)
     elif outcome == TIME_ZONE_NO_ACCESS:
         current = t('settings.time_zone_no_access', lang)
     else:
