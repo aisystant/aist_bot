@@ -1,7 +1,7 @@
 """Unit-тесты детектора «про мои РП» и парсера реестра (WP-411 Ф7).
 
 Покрывают четыре категории из критериев приёмки:
-Strong / Weak / Negation / PERSONAL_SIGNALS, плюс парсер активных строк.
+Strong / Weak / Negation / PERSONAL_SIGNALS, plus the formatter of personal_wp_list rows.
 """
 
 import sys
@@ -11,7 +11,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from engines.shared.wp_query_detector import is_wp_query, parse_active_registry
+from engines.shared.wp_query_detector import format_wp_rows, is_wp_query
 
 
 # --- Strong: личное местоимение в ключевой фразе → всегда True ---
@@ -73,54 +73,36 @@ def test_no_false_positive_on_substrings():
     assert is_wp_query("") is False
 
 
-# --- Парсер реестра ---
-_SAMPLE_REGISTRY = """\
-# WP-REGISTRY
-
-| Статус | Расшифровка |
-|--------|-------------|
-| ✅ | done |
-
-| # | P | Название | статус | путь | бюджет |
-|---|---|----------|--------|------|--------|
-| 419 | P3 | **Описание метода кодирования** | ⏳ | PACK-x | 16h |
-| 418 | P2 | **Доставщик сообщений** | 🔄 | DS-my-strategy/inbox/WP-418.md | Ф0-Ф3 done |
-| ~~416~~ | ~~P3~~ | ~~Welcome bonus эмиттер~~ | ❌ | ~~path~~ | ~~cancelled~~ |
-| ~~414~~ | ~~P4~~ | ~~Мультипликатор~~ | ✅ | ~~path~~ | ~~2h~~ |
-"""
+# --- Rows of the platform tool personal_wp_list (WP-262 wave 0) ---
+_SAMPLE_ROWS = [
+    {"wp": 419, "status": "pending", "priority": "P3", "title": "Описание метода кодирования"},
+    {"wp": 418, "status": "in_progress", "priority": "P2", "title": "Доставщик сообщений",
+     "progress": "Ф0-Ф3 done"},
+    {"wp": 417, "status": "blocked", "priority": None, "title": "Ждёт решения"},
+]
 
 
-def test_parse_active_registry_keeps_only_active():
-    out = parse_active_registry(_SAMPLE_REGISTRY)
-    assert "Активных рабочих продуктов: 2" in out
+def test_format_wp_rows_lists_every_row_with_its_status_mark():
+    out = format_wp_rows(_SAMPLE_ROWS)
+    assert "Активных рабочих продуктов: 3" in out
     assert "РП419 (P3, ⏳): Описание метода кодирования" in out
     assert "РП418 (P2, 🔄): Доставщик сообщений" in out
+    assert "РП417 (—, 🚧): Ждёт решения" in out
 
 
-def test_parse_active_registry_drops_done_and_cancelled():
-    out = parse_active_registry(_SAMPLE_REGISTRY)
-    assert "416" not in out          # cancelled
-    assert "414" not in out          # done
-    assert "Мультипликатор" not in out
+def test_format_wp_rows_drops_progress_and_broken_rows():
+    out = format_wp_rows(_SAMPLE_ROWS + [{"wp": None, "title": "x"}, {"wp": 5, "title": "  "}])
+    assert "Ф0-Ф3" not in out  # progress is not shown to the model
+    assert "Активных рабочих продуктов: 3" in out
 
 
-def test_parse_active_registry_strips_markdown_bold():
-    out = parse_active_registry(_SAMPLE_REGISTRY)
-    assert "**" not in out
-    assert "~~" not in out
+def test_format_wp_rows_of_nothing_is_empty_string():
+    assert format_wp_rows([]) == ""
 
 
-def test_parse_empty_registry_returns_empty_string():
-    assert parse_active_registry("# WP-REGISTRY\n\nнет таблицы") == ""
-    assert parse_active_registry("") == ""
-
-
-def test_parse_respects_max_rows():
-    rows = "\n".join(
-        f"| {400 + i} | P1 | **РП {i}** | 🔄 | path | 1h |" for i in range(10)
-    )
-    md = "| # | P | Название | статус | путь | бюджет |\n|---|---|---|---|---|---|\n" + rows
-    out = parse_active_registry(md, max_rows=3)
-    # заголовок считает все активные, но в тело попадают только max_rows строк
+def test_format_wp_rows_respects_max_rows():
+    rows = [{"wp": 400 + i, "status": "in_progress", "priority": "P1", "title": f"РП {i}"} for i in range(10)]
+    out = format_wp_rows(rows, max_rows=3)
+    # the header counts every row, the body keeps only max_rows of them
     assert "Активных рабочих продуктов: 10" in out
     assert out.count("РП4") == 3

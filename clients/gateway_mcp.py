@@ -58,6 +58,36 @@ _last_call_error: contextvars.ContextVar[str] = contextvars.ContextVar(
 # Пропуск, который проживёт меньше, обновляется перед отправкой внешнему агенту (РП-262 Ф4)
 ACCESS_TOKEN_MIN_LIFETIME_S = 60
 
+# Outcomes of personal_wp_list (WP-262 wave 0): each one gives the model a different, honest answer.
+WP_LIST_OK = "ok"
+WP_LIST_NO_ACCESS = "no_access"
+WP_LIST_NOT_FOUND = "not_found"
+WP_LIST_UNAVAILABLE = "unavailable"
+
+# _call() codes meaning "this person has no usable platform pass", as opposed to a gateway failure.
+_NO_PASS_ERRORS = frozenset({"not_authorized", "token_expired", "no_subscription"})
+
+
+def _wp_list_error_outcome(result: dict) -> str:
+    """Classify an isError result of personal_wp_list by its error_code or JSON `error` field."""
+    code = result.get("error_code")
+    if code is None:
+        for item in result.get("content", []):
+            if isinstance(item, dict) and item.get("type") == "text":
+                try:
+                    body = json.loads(item.get("text") or "")
+                except (TypeError, ValueError):
+                    body = None
+                code = body.get("error") if isinstance(body, dict) else None
+                break
+    if code == "auth":
+        return WP_LIST_NO_ACCESS
+    if code == "not_found":
+        return WP_LIST_NOT_FOUND
+    logger.warning(f"Gateway: personal_wp_list isError, code={code}")
+    return WP_LIST_UNAVAILABLE
+
+
 class GatewayMCPClient:
     """Клиент для Gateway MCP с per-user Ory auth.
 
@@ -900,6 +930,32 @@ class GatewayMCPClient:
         if isinstance(data, list):
             return data
         return []
+
+    async def personal_wp_list(self, telegram_user_id: int, timeout: int = 5) -> tuple:
+        """Active rows of the person's live WP registry (personal_wp_list, WP-262 wave 0).
+
+        The platform finds the governance repository and parses docs/WP-REGISTRY.md with the
+        person's own pass; the bot never reads GitHub for it. Returns (outcome, rows):
+        - WP_LIST_OK: rows = list of {wp, status, priority, title, progress?} (may be empty);
+        - WP_LIST_NO_ACCESS: no platform pass (not signed in, pass expired, no subscription)
+          or the service refused the pass;
+        - WP_LIST_NOT_FOUND: signed in, but no connected source holds the registry;
+        - WP_LIST_UNAVAILABLE: gateway down, timeout or an unexpected answer.
+        """
+        result = await self._call(
+            "personal_wp_list", {}, telegram_user_id, timeout=timeout, best_effort=True
+        )
+        if result is None:
+            code = _last_call_error.get()
+            return (WP_LIST_NO_ACCESS if code in _NO_PASS_ERRORS else WP_LIST_UNAVAILABLE), []
+        if result.get("isError"):
+            return _wp_list_error_outcome(result), []
+        parsed = self._parse_text_content(result)
+        rows = parsed.get("rows") if isinstance(parsed, dict) else None
+        if not isinstance(rows, list):
+            logger.warning("Gateway: personal_wp_list returned no rows list")
+            return WP_LIST_UNAVAILABLE, []
+        return WP_LIST_OK, [row for row in rows if isinstance(row, dict)]
 
     async def personal_write(self, source: str, path: str, content: str,
                              message: str, telegram_user_id: int) -> Optional[dict]:

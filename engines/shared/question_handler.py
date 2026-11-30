@@ -20,7 +20,13 @@ from config import get_logger, ONTOLOGY_RULES
 from core.intent import get_question_keywords
 from core.tracing import span
 from clients import claude
-from clients.gateway_mcp import gateway_mcp
+from clients.gateway_mcp import (
+    WP_LIST_NO_ACCESS,
+    WP_LIST_NOT_FOUND,
+    WP_LIST_OK,
+    WP_LIST_UNAVAILABLE,
+    gateway_mcp,
+)
 from db.queries.qa import save_qa, get_qa_history
 from db.queries.events import log_event
 from db.queries.traces import log_tool_call_audit
@@ -30,6 +36,7 @@ from .context import (
     get_context_builder,
     DynamicContext,
 )
+from .wp_query_detector import format_wp_rows
 
 logger = get_logger(__name__)
 
@@ -519,6 +526,78 @@ def build_retrieval_query(question: str, conversation_messages: Optional[List[Di
     return question
 
 
+# Budget of the WP registry read on a «my WPs» question (WP-411 F7); the answer waits for it.
+WP_REGISTRY_TIMEOUT_S = 5
+
+_WP_NO_INVENTION = (
+    "ЗАПРЕЩЕНО: выдумывать РП, угадывать или перечислять несуществующие названия и проекты."
+)
+
+# Each outcome of personal_wp_list gets its own honest answer; none lets the model guess WPs.
+_WP_REGISTRY_MARKERS = {
+    WP_LIST_NO_ACCESS: (
+        '\n\n<no_wp_data reason="no_access"/>\n'
+        "Список рабочих продуктов (РП) этого пользователя недоступен: он не вошёл в платформу "
+        "(нет действующего входа). На вопрос про «мои РП / мой реестр / мои задачи / мои рабочие "
+        "продукты» скажи, что список РП доступен только после входа в платформу. "
+        + _WP_NO_INVENTION
+    ),
+    WP_LIST_NOT_FOUND: (
+        '\n\n<no_wp_data reason="no_registry"/>\n'
+        "В подключённых репозиториях пользователя реестр рабочих продуктов (docs/WP-REGISTRY.md) "
+        "не найден. На вопрос про «мои РП» скажи, что реестр РП не найден в подключённых "
+        "репозиториях. " + _WP_NO_INVENTION
+    ),
+    WP_LIST_UNAVAILABLE: (
+        '\n\n<no_wp_data reason="temporarily_unavailable"/>\n'
+        "Список рабочих продуктов (РП) пользователя сейчас временно недоступен: платформа не "
+        "ответила. На вопрос про «мои РП» скажи, что список РП сейчас не удалось получить, и "
+        "предложи спросить чуть позже. " + _WP_NO_INVENTION
+    ),
+}
+
+_WP_REGISTRY_EMPTY = (
+    "\n\n<wp_registry_empty/>\n"
+    "Реестр рабочих продуктов пользователя прочитан: активных РП в нём нет. На вопрос про "
+    "«мои РП» так и ответь. " + _WP_NO_INVENTION
+)
+
+
+def wp_registry_prompt(outcome: str, rows: list) -> str:
+    """Prompt block for a «my WPs» question from the outcome of personal_wp_list (WP-262 wave 0)."""
+    if outcome != WP_LIST_OK:
+        return _WP_REGISTRY_MARKERS.get(outcome, _WP_REGISTRY_MARKERS[WP_LIST_UNAVAILABLE])
+    registry_text = format_wp_rows(rows)
+    if not registry_text:
+        return _WP_REGISTRY_EMPTY
+    return (
+        "\n\nРЕЕСТР РАБОЧИХ ПРОДУКТОВ ПОЛЬЗОВАТЕЛЯ (источник истины, актуальный):\n"
+        + registry_text
+        + "\n\nНа вопрос про РП / реестр / рабочие продукты пользователя отвечай "
+        "ТОЛЬКО из этого списка. Не выдумывай и не добавляй РП вне списка."
+    )
+
+
+async def _wp_registry_prompt_for(telegram_user_id: int) -> str:
+    """Read the person's live WP registry through the platform and turn it into a prompt block."""
+    try:
+        outcome, rows = await asyncio.wait_for(
+            gateway_mcp.personal_wp_list(telegram_user_id, timeout=WP_REGISTRY_TIMEOUT_S),
+            timeout=WP_REGISTRY_TIMEOUT_S,
+        )
+    except Exception as e:  # timeout included: the answer goes on without the registry
+        logger.warning(
+            f"WP-411 F7: registry read failed ({type(e).__name__}) "
+            f"for user_hash={_hash_chat_id(telegram_user_id)}"
+        )
+        outcome, rows = WP_LIST_UNAVAILABLE, []
+    logger.info(
+        f"WP-411 F7: registry outcome={outcome} rows={len(rows)} "
+        f"for user_hash={_hash_chat_id(telegram_user_id)}"
+    )
+    return wp_registry_prompt(outcome, rows)
+
+
 async def handle_question_with_tools(
     question: str,
     intern: dict,
@@ -542,7 +621,7 @@ async def handle_question_with_tools(
     Тиры (DP.ARCH.002):
     - T1 Expert: search_knowledge + search_guides
     - T2 Mentor: + read_digital_twin + standard CLAUDE.md
-    - T3 Co-thinker: + personal CLAUDE.md
+    - T3 Co-thinker: GitHub connected (the personal CLAUDE.md is no longer read, WP-262 wave 0)
     - T4 Architect: = T3 (future: + read_file, git_log)
 
     Args:
@@ -551,7 +630,7 @@ async def handle_question_with_tools(
         context_topic: текущая тема
         bot_context: self-knowledge бота
         has_digital_twin: подключён ли ЦД (определяет набор tools)
-        personal_claude_md: персональный CLAUDE.md из GitHub (T3)
+        personal_claude_md: extra personal context; the consultation no longer passes it (WP-262 wave 0)
         progress_callback: callback для отображения прогресса
         tier: тир обслуживания (1-4, default 1)
         conversation_messages: multi-turn conversation history
@@ -571,7 +650,6 @@ async def handle_question_with_tools(
         execute_tool,
         load_tier_prompt,
         fill_tier_prompt,
-        get_wp_registry,
     )
     from .wp_query_detector import is_wp_query
 
@@ -671,48 +749,11 @@ async def handle_question_with_tools(
     tools = get_tools_for_tier(has_digital_twin)
 
     # WP-411 Ф7: детерминированная инжекция реестра РП на вопрос «мои РП».
-    # Без неё бот сочинял несуществующие РП (контекст-пайплайн реестр не тянет,
-    # personal_search его не находит — реестр помечен index-health:skip).
-    # Вариант В: fetch docs/WP-REGISTRY.md по пути из strategy_repo пользователя.
+    # Без неё бот сочинял несуществующие РП (контекст-пайплайн реестр не тянет).
+    # WP-262 wave 0: the registry comes from the platform tool personal_wp_list with the
+    # person's own pass, not from GitHub with the bot's OAuth token.
     if is_wp_query(question):
-        # get_wp_registry сам возвращает "" если у пользователя нет strategy_repo —
-        # гейтить по has_digital_twin нельзя: реестр живёт в GitHub (strategy_repo),
-        # это ось, независимая от ЦД (T3 = github без ЦД тоже имеет реестр).
-        registry_text = ""
-        try:
-            registry_text = await asyncio.wait_for(
-                get_wp_registry(telegram_user_id), timeout=5
-            )
-        except Exception:
-            logger.warning(
-                f"WP-411 Ф7: registry fetch failed/timeout for "
-                f"user_hash={_hash_chat_id(telegram_user_id)}",
-                exc_info=True,
-            )
-        if registry_text:
-            system_prompt += (
-                "\n\nРЕЕСТР РАБОЧИХ ПРОДУКТОВ ПОЛЬЗОВАТЕЛЯ (источник истины, актуальный):\n"
-                + registry_text
-                + "\n\nНа вопрос про РП / реестр / рабочие продукты пользователя отвечай "
-                "ТОЛЬКО из этого списка. Не выдумывай и не добавляй РП вне списка."
-            )
-            logger.info(
-                f"WP-411 Ф7: injected registry ({len(registry_text)} chars) "
-                f"for user_hash={_hash_chat_id(telegram_user_id)}"
-            )
-        else:
-            system_prompt += (
-                "\n\n<no_wp_data/>\n"
-                "У тебя НЕТ доступа к реестру рабочих продуктов (РП) этого пользователя. "
-                "На вопрос про «мои РП / мой реестр / мои задачи / мои рабочие продукты» "
-                "отвечай ТОЛЬКО: «У меня нет доступа к вашему реестру РП.» "
-                "ЗАПРЕЩЕНО: выдумывать РП, угадывать или перечислять несуществующие "
-                "названия и проекты."
-            )
-            logger.info(
-                f"WP-411 Ф7: no registry data → <no_wp_data/> "
-                f"for user_hash={_hash_chat_id(telegram_user_id)}"
-            )
+        system_prompt += await _wp_registry_prompt_for(telegram_user_id)
 
     # WP-330 (peer-session 2026-06-05-34): таймаут на отдельный tool call.
     # Без него max_tool_rounds×35с (gateway timeout) давали потолок до 105с.

@@ -553,7 +553,7 @@ class ConsultationState(BaseState):
         DP.ARCH.002:
         - T1 Expert: нет GitHub, нет ЦД
         - T2 Mentor: есть ЦД (без GitHub)
-        - T3 Co-thinker: есть GitHub (+ personal CLAUDE.md)
+        - T3 Co-thinker: есть GitHub (the personal CLAUDE.md is no longer read, WP-262 wave 0)
         - T4 Architect: reserved (= T3 пока нет tools)
         """
         if not user_chat_id:
@@ -1000,7 +1000,7 @@ class ConsultationState(BaseState):
 
                 # Определяем тир (DP.ARCH.002)
                 user_chat_id = self._get_chat_id(user)
-                tier, has_github, has_dt = await self._detect_tier(user_chat_id)
+                tier, _, has_dt = await self._detect_tier(user_chat_id)
 
                 # UITier для контекста (anti-hallucination: Claude должен знать точный тир)
                 from core.tier_detector import detect_ui_tier
@@ -1034,15 +1034,13 @@ class ConsultationState(BaseState):
 
                 from engines.shared import handle_question_with_tools
                 from engines.shared.consultation_tools import (
-                    get_personal_claude_md,
                     load_role_prompt,
                     get_role_footer,
                     ROLE_TRANSITION,
                 )
 
-                personal_claude = ""
-                if has_github:
-                    personal_claude = await get_personal_claude_md(user_chat_id)
+                # WP-262 wave 0: the personal CLAUDE.md is no longer read from GitHub with the
+                # bot's token; the platform agent path does not use it either.
 
                 # DP.D.044: Role routing — detect if question needs Navigator or Diagnostician
                 # WP-156: force_role applies to the FIRST question in /navigator session,
@@ -1098,7 +1096,6 @@ class ConsultationState(BaseState):
                     context_topic=context_topic,
                     bot_context=bot_context,
                     has_digital_twin=has_dt,
-                    personal_claude_md=personal_claude,
                     tier=tier,
                     is_refinement=is_refinement,
                     conversation_messages=history_messages,
