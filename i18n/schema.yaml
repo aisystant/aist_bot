@@ -1179,6 +1179,46 @@ settings:
     ru: "Язык"
     en: "Language"
 
+  time_zone_label:
+    ru: "Часовой пояс"
+    en: "Time zone"
+
+  time_zone_current:
+    ru: "Сейчас: {zone}"
+    en: "Now: {zone}"
+
+  time_zone_unset:
+    ru: "Пояс не задан, поэтому время считается по Москве."
+    en: "No time zone is set, so times follow Moscow."
+
+  time_zone_unavailable:
+    ru: "Не получилось связаться с платформой. Попробуй чуть позже."
+    en: "Could not reach the platform. Please try a bit later."
+
+  time_zone_no_access:
+    ru: "Чтобы задать пояс, войди в аккаунт МИМ с подпиской."
+    en: "Sign in with a subscribed MIM account to set your time zone."
+
+  time_zone_choose:
+    ru: "Выбери свой пояс или напиши его название. Он нужен, чтобы ассистент знал твои дату и время."
+    en: "Pick your zone or type its name. The assistant uses it to know your date and time."
+
+  time_zone_type_btn:
+    ru: "Другой — написать"
+    en: "Other — type it"
+
+  time_zone_type_prompt:
+    ru: "Напиши название пояса, например Europe/Moscow или Asia/Nicosia."
+    en: "Type the zone name, for example Europe/Moscow or Asia/Nicosia."
+
+  time_zone_saved:
+    ru: "Пояс сохранён: {zone}"
+    en: "Time zone saved: {zone}"
+
+  time_zone_invalid:
+    ru: "Не знаю такого пояса. Напиши, например, Europe/Moscow или Asia/Nicosia."
+    en: "I don't know this zone. Try, for example, Europe/Moscow or Asia/Nicosia."
+
   schedule_label:
     ru: "Расписание"
     en: "Schedule"
