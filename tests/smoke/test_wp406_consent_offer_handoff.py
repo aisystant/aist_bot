@@ -41,7 +41,8 @@ async def test_accept_gap_open_offers_onboarder():
          patch("clients.gateway_mcp.gateway_mcp.grant_consent", new_callable=AsyncMock,
                return_value={"success": True}), \
          patch("handlers.consent.set_consent_grant", new_callable=AsyncMock), \
-         patch("handlers.consent.get_consent", new_callable=AsyncMock, return_value=None), \
+         patch("handlers.consent.set_consent", new_callable=AsyncMock,
+               return_value={"opt_in": True}) as mock_mirror, \
          patch("core.onboarder.storage.get_status", new_callable=AsyncMock,
                return_value=_gap_status(open_gap=True)), \
          patch("handlers.onboarding._maybe_offer_onboarder", new_callable=AsyncMock) as mock_offer, \
@@ -51,6 +52,8 @@ async def test_accept_gap_open_offers_onboarder():
 
     mock_offer.assert_called_once_with(callback.message, callback.from_user.id, bypass_cooldown=True)
     mock_intent.assert_not_called()
+    # WP-578 F29: accept mirrors the consent into tracking_consent for its readers.
+    mock_mirror.assert_awaited_once_with(account_id, opt_in=True)
 
 
 @pytest.mark.asyncio
@@ -65,7 +68,8 @@ async def test_accept_gap_closed_shows_intent():
          patch("clients.gateway_mcp.gateway_mcp.grant_consent", new_callable=AsyncMock,
                return_value={"success": True}), \
          patch("handlers.consent.set_consent_grant", new_callable=AsyncMock), \
-         patch("handlers.consent.get_consent", new_callable=AsyncMock, return_value=None), \
+         patch("handlers.consent.set_consent", new_callable=AsyncMock,
+               return_value={"opt_in": True}) as mock_mirror, \
          patch("core.onboarder.storage.get_status", new_callable=AsyncMock,
                return_value=_gap_status(open_gap=False)), \
          patch("handlers.onboarding._maybe_offer_onboarder", new_callable=AsyncMock) as mock_offer, \
@@ -75,6 +79,7 @@ async def test_accept_gap_closed_shows_intent():
 
     mock_intent.assert_called_once_with(callback.message)
     mock_offer.assert_not_called()
+    mock_mirror.assert_awaited_once_with(account_id, opt_in=True)
 
 
 @pytest.mark.asyncio

@@ -27,12 +27,12 @@ from aiogram.fsm.context import FSMContext
 from db.queries import get_intern, update_intern
 from db.queries.consent import (
     get_consent,
+    opt_out_consent,
     set_consent,
     revoke_consent,
     count_practice_events_30d,
     get_consent_grant,
     set_consent_grant,
-    DEFAULT_SCOPE,
 )
 from clients.gateway_mcp import gateway_mcp
 from clients.ory_oauth import ory_oauth
@@ -217,7 +217,7 @@ async def show_consent_optout(message: Message) -> None:
             reply_markup=_status_keyboard(consent),
         )
         return
-    await set_consent(account_id, opt_in=False, scope=consent["scope"])
+    await opt_out_consent(account_id, consent["scope"])
     updated = await get_consent(account_id)
     await message.answer(
         "🚫 <b>Согласие отозвано.</b>\n\n"
@@ -414,7 +414,7 @@ async def cmd_consent(message: Message, command: CommandObject):
         if consent is None or not consent["opt_in"]:
             await message.answer("🚫 Согласие уже отозвано или не было дано.")
             return
-        await set_consent(account_id, opt_in=False, scope=consent["scope"])
+        await opt_out_consent(account_id, consent["scope"])
         updated_consent = await get_consent(account_id)
         await message.answer(
             "🚫 <b>Согласие отозвано.</b>\n\n"
@@ -538,8 +538,9 @@ async def on_consent_accept(callback: CallbackQuery):
             await callback.answer("Ошибка записи. Попробуй позже.", show_alert=True)
             return
         await set_consent_grant(account_id, "text_analysis", granted=True)
-        # Читаем обратно из БД для UI (клавиатура старого /consent, см. _status_keyboard)
-        consent = await get_consent(account_id)
+        # Mirror into tracking_consent: its readers (status screen, opt-out, onboarding,
+        # a re-consent after an opt-out) decide by that row (WP-578 F29).
+        consent = await set_consent(account_id, opt_in=True)
     except Exception as exc:
         logger.error("[consent_accept] account_id=%s: %s", account_id, exc)
         await callback.answer("Ошибка записи. Попробуй позже.", show_alert=True)
@@ -556,7 +557,7 @@ async def on_consent_accept(callback: CallbackQuery):
         "Первый реалистичный stage появится через 1–2 недели регулярной активности. "
         "Проверь статус через неделю — команда /consent.",
         parse_mode="HTML",
-        reply_markup=_status_keyboard(consent),
+        reply_markup=_status_keyboard(consent, text_analysis=True),
     )
     logger.info("[consent] accept user_id=%s account_id=%s", user_id, account_id)
 
@@ -782,20 +783,7 @@ async def on_consent_goto_optout(callback: CallbackQuery):
         )
         return
 
-    # WP-349 Ф30: отзыв consent через gateway MCP (cross-channel)
-    try:
-        result = await gateway_mcp.grant_consent(
-            telegram_user_id=chat_id,
-            agreed=False,
-            scopes=list(DEFAULT_SCOPE) if DEFAULT_SCOPE else ["data_analysis", "text_analysis"],
-        )
-        if result is None:
-            logger.warning("[consent_goto_optout] gateway grant_consent returned None for %s", chat_id)
-    except Exception as exc:
-        logger.warning("[consent_goto_optout] gateway call failed: %s", exc)
-
-    # Fallback: прямая запись в БД (gateway может не поддерживать agreed=false)
-    await set_consent(account_id, opt_in=False, scope=consent["scope"])
+    await opt_out_consent(account_id, consent["scope"])
     await callback.message.edit_text(
         "🚫 <b>Согласие отозвано.</b>\n\n"
         "Платформа больше не будет учитывать твои действия для расчёта ступени. "
