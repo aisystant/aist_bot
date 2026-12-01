@@ -412,7 +412,7 @@ async def test_expired_or_foreign_confirm_tokens_are_refused(secret):
         save.assert_not_called()
 
 
-async def test_callback_attempts_are_rate_limited_per_address(secret):
+async def test_signed_callback_attempts_are_rate_limited_per_chat(secret):
     from unittest.mock import AsyncMock
 
     state = oauth_server._make_app_setup_state(111)
@@ -426,6 +426,34 @@ async def test_callback_attempts_are_rate_limited_per_address(secret):
     assert statuses[:10] == [503] * 10
     assert statuses[10:] == [429, 429]
     assert verify.await_count == 10
+
+
+async def test_unsigned_junk_from_one_address_does_not_block_a_signed_user(secret):
+    from unittest.mock import AsyncMock
+
+    with patch("db.queries.github_app.find_user_by_installation_id", AsyncMock(return_value=None)):
+        junk = [
+            (await oauth_server.github_app_callback_handler(_callback_request(1, "garbage"))).status
+            for _ in range(12)
+        ]
+    assert junk[:10] == [400] * 10
+    assert junk[10:] == [429, 429]
+
+    state = oauth_server._make_app_setup_state(999)
+    with patch("clients.github_app.verify_installation_belongs_to_app", AsyncMock(return_value=False)):
+        resp = await oauth_server.github_app_callback_handler(_callback_request(555, state))
+    assert resp.status == 503  # reached the ownership check, not the limiter
+
+
+def test_refused_attempts_do_not_extend_the_window():
+    from aiohttp.test_utils import make_mocked_request
+
+    request = make_mocked_request("GET", "/auth/github_app/callback")
+    for _ in range(10):
+        assert oauth_server._install_attempt_blocked(request, 42) is False
+    assert oauth_server._install_attempt_blocked(request, 42) is True
+    assert oauth_server._install_attempt_blocked(request, 42) is True
+    assert len(oauth_server._install_attempts._recent("chat:42")) == 10
 
 
 async def test_save_refuses_an_installation_another_chat_holds():
