@@ -102,13 +102,13 @@ class SettingsState(BaseState):
             return user.get('chat_id')
         return getattr(user, 'chat_id', None)
 
-    async def _save_input_state(self, user, field: str | None, rejected: bool) -> None:
-        """Persist the awaited field and whether the last typed value was just rejected."""
+    async def _save_input_state(self, user, field: str | None, rejected_field: str | None) -> None:
+        """Persist the awaited field and which field's typed value was rejected, if any."""
         chat_id = self._get_chat_id(user)
         ctx = user.get('current_context', {}) if isinstance(user, dict) else {}
         ctx['settings_waiting_for'] = field
-        if rejected:
-            ctx[REJECTED_INPUT_KEY] = True
+        if rejected_field:
+            ctx[REJECTED_INPUT_KEY] = rejected_field
         else:
             ctx.pop(REJECTED_INPUT_KEY, None)
         await update_intern(chat_id, current_context=ctx)
@@ -120,8 +120,8 @@ class SettingsState(BaseState):
 
         A new input request starts afresh; clearing the field (menu redraw) keeps a pending
         rejection, so a retyped value still cannot reach the agent."""
-        keep_rejection = field is None and self._rejected_input_pending(user)
-        await self._save_input_state(user, field, rejected=keep_rejection)
+        kept = self._rejected_field(user) if field is None else None
+        await self._save_input_state(user, field, rejected_field=kept)
 
     async def _reject_text_input(self, user, error_key: str) -> None:
         """Report invalid input and leave input mode.
@@ -132,15 +132,17 @@ class SettingsState(BaseState):
         input from the settings button.
         """
         lang = self._get_lang(user)
-        await self._save_input_state(user, None, rejected=True)
+        # The field is still the awaited one here; it names what the person may retype.
+        await self._save_input_state(user, None, rejected_field=self._get_waiting(user) or 'input')
         await self.send(user, f"{t(error_key, lang)}\n{t('settings.input_cancelled_hint', lang)}")
 
-    def _rejected_input_pending(self, user) -> bool:
-        """A typed value was rejected and the person has not left Settings or started a new
-        input since: any text now is likely that value retyped (a WakaTime key, a time, an
-        amount) and must not go to the agent."""
+    def _rejected_field(self, user) -> str | None:
+        """The field whose typed value was rejected, while the person has not left Settings,
+        started a new input or saved that setting: any text now is likely that value retyped
+        (a WakaTime key, a time, an amount) and must not go to the agent."""
         ctx = user.get('current_context', {}) if isinstance(user, dict) else {}
-        return bool(ctx.get(REJECTED_INPUT_KEY))
+        value = ctx.get(REJECTED_INPUT_KEY)
+        return value if isinstance(value, str) else None
 
     def _get_waiting(self, user) -> str | None:
         """Читаем waiting_for из current_context."""
@@ -150,17 +152,17 @@ class SettingsState(BaseState):
 
     async def exit(self, user) -> dict:
         """Очищаем settings_waiting_for и метку отказа при выходе из стейта."""
-        await self._save_input_state(user, None, rejected=False)
+        await self._save_input_state(user, None, rejected_field=None)
         return {}
 
     async def enter(self, user, context: dict = None) -> None:
         """Показываем системные настройки — обзорный экран."""
-        if context is not None and self._rejected_input_pending(user):
+        if context is not None and self._rejected_field(user):
             # The state machine passes a context only on entry from another state (in-state
             # redraws call enter(user)). A rejection left over from an earlier visit - e.g. the
             # scheduler's unstick moved the person out without exit() - must not swallow
             # questions on this one.
-            await self._save_input_state(user, None, rejected=False)
+            await self._save_input_state(user, None, rejected_field=None)
         chat_id = self._get_chat_id(user)
         intern = await get_intern(chat_id)
         if not intern:
@@ -272,7 +274,7 @@ class SettingsState(BaseState):
         # rejected value, text stays here until the person leaves Settings or starts a new
         # input: it may be the value retyped, possibly a secret.
         from states.common.free_text import hand_to_agent
-        if self._rejected_input_pending(user):
+        if self._rejected_field(user):
             await self.send(user, t('settings.input_cancelled_hint', self._get_lang(user)))
             await self.enter(user)
             return None
@@ -564,7 +566,7 @@ class SettingsState(BaseState):
 
     async def _save_time_zone(self, user, name: str) -> Optional[str]:
         """The platform validates and stores the name; the bot only reports the outcome."""
-        from clients.gateway_mcp import TIME_ZONE_INVALID, gateway_mcp
+        from clients.gateway_mcp import TIME_ZONE_INVALID, TIME_ZONE_SAVED, gateway_mcp
         from db.queries.events import log_event
 
         chat_id = self._get_chat_id(user)
@@ -575,9 +577,12 @@ class SettingsState(BaseState):
         await log_event(chat_id, 'settings_changed', {'field': tz_screen.WAITING_FIELD, 'outcome': outcome})
         await self.enter(user)
         if outcome == TIME_ZONE_INVALID:
-            # The answer asks for another name: a retyped one must not go to the agent. Other
-            # outcomes leave an earlier rejection (say, of a WakaTime key) in place.
-            await self._save_input_state(user, None, rejected=True)
+            # The answer asks for another name: a retyped one must not go to the agent.
+            await self._save_input_state(user, None, rejected_field=tz_screen.WAITING_FIELD)
+        elif outcome == TIME_ZONE_SAVED and self._rejected_field(user) == tz_screen.WAITING_FIELD:
+            # The zone the person mistyped is now set; a rejection of another field (say, a
+            # WakaTime key) stays in place.
+            await self._save_input_state(user, None, rejected_field=None)
         return None
 
     async def _show_language_options(self, user, callback: CallbackQuery) -> Optional[str]:

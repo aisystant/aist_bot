@@ -111,7 +111,7 @@ async def test_a_new_input_request_ends_the_rejection():
     with patch("states.common.settings.update_intern", new=AsyncMock()):
         await state._reject_text_input(user, "settings.waka_invalid_key")
         await state._set_waiting(user, None)  # a menu redraw keeps it
-        assert user["current_context"]["settings_rejected_input"] is True
+        assert user["current_context"]["settings_rejected_input"] == "wakatime_key"
         await state._set_waiting(user, "schedule_feed")  # a new input starts afresh
     assert "settings_rejected_input" not in user["current_context"]
 
@@ -139,7 +139,7 @@ async def test_a_retyped_zone_after_an_invalid_one_stays_in_settings(monkeypatch
         await state.handle(user, _message("Asia/Yerevan", 2))
         await state.handle(user, _message("Asia/Yerevan", 3))
     dispatcher.go_to.assert_not_awaited()
-    assert user["current_context"]["settings_rejected_input"] is True
+    assert user["current_context"]["settings_rejected_input"] == "time_zone"
 
 
 @pytest.mark.asyncio
@@ -158,7 +158,33 @@ async def test_a_saved_zone_keeps_an_earlier_rejection():
          patch("db.queries.events.log_event", new=AsyncMock()):
         await state._reject_text_input(user, "settings.waka_invalid_key")
         await state._save_time_zone(user, "Asia/Yerevan")
-    assert user["current_context"]["settings_rejected_input"] is True
+    assert user["current_context"]["settings_rejected_input"] == "wakatime_key"
+
+
+@pytest.mark.asyncio
+async def test_a_mistyped_zone_then_a_saved_one_lets_questions_through(monkeypatch):
+    """The live-check flow with a typo first: zone rejected, zone picked, «который час?»."""
+    import importlib
+
+    gw = importlib.import_module("clients.gateway_mcp")  # the package re-exports the client object
+    from states.common import time_zone_settings as tz_screen
+
+    state = _state()
+    state.enter = AsyncMock()
+    user = _user(tz_screen.WAITING_FIELD)
+    dispatcher = AsyncMock()
+    gateway = AsyncMock()
+    gateway.set_person_time_zone.side_effect = [gw.TIME_ZONE_INVALID, gw.TIME_ZONE_SAVED]
+    monkeypatch.setenv("INTERLOCUTOR_THREAD_MODE", "1")
+    with patch("states.common.settings.update_intern", new=AsyncMock()), \
+         patch("clients.gateway_mcp.gateway_mcp", gateway), \
+         patch("db.queries.events.log_event", new=AsyncMock()), \
+         patch("handlers.get_dispatcher", return_value=dispatcher):
+        await state.handle(user, _message("Mars/Olympus", 1))  # rejected
+        await state._save_time_zone(user, "Asia/Yerevan")      # picked by button
+        await state.handle(user, _message("который час?", 2))
+    assert dispatcher.go_to.await_args.args[1] == "common.consultation"
+    assert "settings_rejected_input" not in user["current_context"]
 
 
 @pytest.mark.asyncio
@@ -171,6 +197,6 @@ async def test_entering_settings_again_drops_a_leftover_rejection():
          patch("states.common.settings.get_intern", new=AsyncMock(return_value=None)):
         await state._reject_text_input(user, "settings.waka_invalid_key")
         await state.enter(user)  # redraw inside Settings
-        assert user["current_context"]["settings_rejected_input"] is True
+        assert user["current_context"]["settings_rejected_input"] == "wakatime_key"
         await state.enter(user, {})  # the state machine entering Settings anew
     assert "settings_rejected_input" not in user["current_context"]
