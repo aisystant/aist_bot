@@ -25,6 +25,7 @@ from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKe
 from core.learner_stage import learner_stage, load_self_assessment, stage_text
 from core.qualification import degree_from_profile, qualified_level
 from states.base import BaseState
+from states.common import time_zone_settings as tz_screen
 from i18n import t, get_language_name, SUPPORTED_LANGUAGES
 from db.queries.users import get_intern, update_intern
 from config import MULTILANG_ENABLED
@@ -205,7 +206,10 @@ class SettingsState(BaseState):
         )
 
         keyboard = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="👤 " + t('buttons.profile', lang), callback_data="go_profile")]
+            [
+                InlineKeyboardButton(text="👤 " + t('buttons.profile', lang), callback_data="go_profile"),
+                InlineKeyboardButton(text="🕐 " + t('settings.time_zone_label', lang), callback_data=tz_screen.OPEN_CALLBACK),
+            ]
             + ([InlineKeyboardButton(text="🌐 Language", callback_data="upd_language")]
                if MULTILANG_ENABLED else []),
             [
@@ -233,6 +237,11 @@ class SettingsState(BaseState):
         if waiting_for:
             return await self._handle_text_input(user, waiting_for, text, message)
 
+        # Nothing is being asked for, so this is a question, not a setting: the person just
+        # picked a time zone and asked "what time is it?" (WP-262 F12 live check).
+        from states.common.free_text import hand_to_agent
+        if await hand_to_agent(user, message):
+            return None
         await self.enter(user)
         return None
 
@@ -255,6 +264,18 @@ class SettingsState(BaseState):
             except Exception:
                 pass
             return "profile"
+
+        if data == tz_screen.OPEN_CALLBACK:
+            return await self._show_time_zone(user, callback)
+
+        if data.startswith(tz_screen.PICK_PREFIX):
+            picked = tz_screen.picked_zone(data)
+            if picked is None:  # a button from an older list
+                return await self._show_time_zone(user, callback)
+            return await self._save_time_zone(user, picked)
+
+        if data == tz_screen.TYPE_CALLBACK:
+            return await self._ask_time_zone(user, callback)
 
         if data == "upd_language":
             if not MULTILANG_ENABLED:
@@ -433,6 +454,10 @@ class SettingsState(BaseState):
         if field == 'donate_amount':
             return await self._handle_donate_amount_input(user, text, message)
 
+        if field == tz_screen.WAITING_FIELD:
+            await self._set_waiting(user, None)
+            return await self._save_time_zone(user, text)
+
         if field == 'schedule_marathon':
             if re.match(time_pattern, text):
                 h, m = text.split(':')
@@ -478,6 +503,40 @@ class SettingsState(BaseState):
 
         await self._set_waiting(user, None)
 
+        await self.enter(user)
+        return None
+
+    async def _show_time_zone(self, user, callback: CallbackQuery) -> Optional[str]:
+        """The person's zone from the platform profile and the choice (WP-262 F12)."""
+        from clients.gateway_mcp import gateway_mcp
+
+        lang = self._get_lang(user)
+        outcome, name = await gateway_mcp.person_time_zone(self._get_chat_id(user))
+        await callback.message.edit_text(
+            tz_screen.screen_text(lang, outcome, name), reply_markup=tz_screen.picker_keyboard(lang)
+        )
+        return None
+
+    async def _ask_time_zone(self, user, callback: CallbackQuery) -> Optional[str]:
+        lang = self._get_lang(user)
+        keyboard = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text=t('buttons.back', lang), callback_data="settings_back_to_menu")]
+        ])
+        await callback.message.edit_text(t('settings.time_zone_type_prompt', lang), reply_markup=keyboard)
+        await self._set_waiting(user, tz_screen.WAITING_FIELD)
+        return None
+
+    async def _save_time_zone(self, user, name: str) -> Optional[str]:
+        """The platform validates and stores the name; the bot only reports the outcome."""
+        from clients.gateway_mcp import gateway_mcp
+        from db.queries.events import log_event
+
+        chat_id = self._get_chat_id(user)
+        lang = self._get_lang(user)
+        outcome = await gateway_mcp.set_person_time_zone(chat_id, name.strip())
+        await self.send(user, tz_screen.saved_text(lang, outcome, name.strip()))
+        # The zone itself is not logged: only that the setting was attempted and how it ended.
+        await log_event(chat_id, 'settings_changed', {'field': tz_screen.WAITING_FIELD, 'outcome': outcome})
         await self.enter(user)
         return None
 

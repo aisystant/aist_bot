@@ -11,6 +11,7 @@ from aiogram import Router
 from aiogram.types import Message, CallbackQuery
 from aiogram.fsm.context import FSMContext
 
+from core.tracing import callback_label
 from db.queries import get_intern
 from i18n import t, detect_language
 
@@ -65,7 +66,7 @@ async def on_unknown_callback(callback: CallbackQuery, state: FSMContext):
             logger.error(traceback.format_exc())
 
     # SM не обработала или не активна — показываем "кнопка устарела"
-    logger.warning(f"Unhandled callback: {callback.data} from user {callback.from_user.id}")
+    logger.warning(f"Unhandled callback: {callback_label(callback.data)} from user {callback.from_user.id}")
     intern = await get_intern(chat_id)
     lang = intern.get('language', 'ru') if intern else 'ru'
     await callback.answer(t('fsm.button_expired', lang), show_alert=True)

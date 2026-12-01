@@ -23,7 +23,7 @@ from config.settings import (
     MAINTENANCE_REDIRECT_BOT,
 )
 from core.erasure_trace import OMITTED_USER_ID, is_erasure_trace_command
-from core.tracing import start_trace, finish_trace
+from core.tracing import callback_label, start_trace, finish_trace
 
 logger = logging.getLogger(__name__)
 
@@ -282,7 +282,7 @@ class TracingMiddleware(BaseMiddleware):
                 command = "msg:text" if text else "msg:empty"
         elif isinstance(event, CallbackQuery):
             user_id = event.from_user.id if event.from_user else 0
-            command = f"cb:{event.data[:40]}" if event.data else "cb:empty"
+            command = f"cb:{callback_label(event.data)[:40]}"
         else:
             # Для других типов событий — пропускаем трейсинг
             return await handler(event, data)
