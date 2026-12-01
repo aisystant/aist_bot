@@ -155,6 +155,12 @@ class SettingsState(BaseState):
 
     async def enter(self, user, context: dict = None) -> None:
         """Показываем системные настройки — обзорный экран."""
+        if context is not None and self._rejected_input_pending(user):
+            # The state machine passes a context only on entry from another state (in-state
+            # redraws call enter(user)). A rejection left over from an earlier visit - e.g. the
+            # scheduler's unstick moved the person out without exit() - must not swallow
+            # questions on this one.
+            await self._save_input_state(user, None, rejected=False)
         chat_id = self._get_chat_id(user)
         intern = await get_intern(chat_id)
         if not intern:
@@ -568,9 +574,10 @@ class SettingsState(BaseState):
         # The zone itself is not logged: only that the setting was attempted and how it ended.
         await log_event(chat_id, 'settings_changed', {'field': tz_screen.WAITING_FIELD, 'outcome': outcome})
         await self.enter(user)
-        # The answer to an invalid name asks for another one: a retyped name must not go to the
-        # agent. Any other outcome ends the input, including an earlier rejection.
-        await self._save_input_state(user, None, rejected=outcome == TIME_ZONE_INVALID)
+        if outcome == TIME_ZONE_INVALID:
+            # The answer asks for another name: a retyped one must not go to the agent. Other
+            # outcomes leave an earlier rejection (say, of a WakaTime key) in place.
+            await self._save_input_state(user, None, rejected=True)
         return None
 
     async def _show_language_options(self, user, callback: CallbackQuery) -> Optional[str]:

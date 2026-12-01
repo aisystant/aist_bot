@@ -143,7 +143,8 @@ async def test_a_retyped_zone_after_an_invalid_one_stays_in_settings(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_a_saved_zone_ends_an_earlier_rejection():
+async def test_a_saved_zone_keeps_an_earlier_rejection():
+    """Key rejected, zone picked by button, key pasted: the key must still not reach the agent."""
     import importlib
 
     gw = importlib.import_module("clients.gateway_mcp")  # the package re-exports the client object
@@ -157,4 +158,19 @@ async def test_a_saved_zone_ends_an_earlier_rejection():
          patch("db.queries.events.log_event", new=AsyncMock()):
         await state._reject_text_input(user, "settings.waka_invalid_key")
         await state._save_time_zone(user, "Asia/Yerevan")
+    assert user["current_context"]["settings_rejected_input"] is True
+
+
+@pytest.mark.asyncio
+async def test_entering_settings_again_drops_a_leftover_rejection():
+    """The scheduler's unstick moves an idle person out of Settings without exit(); the
+    rejection must not swallow questions on the next visit, while an in-state redraw keeps it."""
+    state = _state()
+    user = _user("wakatime_key")
+    with patch("states.common.settings.update_intern", new=AsyncMock()), \
+         patch("states.common.settings.get_intern", new=AsyncMock(return_value=None)):
+        await state._reject_text_input(user, "settings.waka_invalid_key")
+        await state.enter(user)  # redraw inside Settings
+        assert user["current_context"]["settings_rejected_input"] is True
+        await state.enter(user, {})  # the state machine entering Settings anew
     assert "settings_rejected_input" not in user["current_context"]
