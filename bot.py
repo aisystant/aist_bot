@@ -450,6 +450,10 @@ async def main():
     from core.error_handler import setup_error_handler
     await setup_error_handler()
 
+    # WP-262 F3b: without the key every token write is refused — say so at startup.
+    from db.queries.token_crypto import log_encryption_key_status
+    log_encryption_key_status()
+
     # Загрузка токенов ЦД из DB (WP-82: token persistence)
     from clients.digital_twin import digital_twin
     dt_loaded = await digital_twin.load_tokens_from_db()
