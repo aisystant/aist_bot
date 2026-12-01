@@ -90,13 +90,30 @@ async def test_a_retyped_key_after_a_rejection_never_reaches_the_agent(monkeypat
          patch("clients.wakatime.wakatime_client.validate_key", new=AsyncMock(return_value=None)), \
          patch("handlers.get_dispatcher", return_value=dispatcher):
         await state.handle(user, _message(bad_key, 1))   # rejected
-        await state.handle(user, _message(bad_key, 2))   # retyped: menu, not the agent
+        # Retyped once, after a question, retyped again: none of it reaches the agent, and each
+        # time the person is told the input was cancelled.
+        for message_id, text in enumerate([bad_key, "почему?", bad_key], start=2):
+            await state.handle(user, _message(text, message_id))
         dispatcher.go_to.assert_not_awaited()
-        state.enter.assert_awaited_once()
+        assert state.enter.await_count == 3
+        assert "Ввод отменён" in state.send.await_args.args[1]
 
-        await state.handle(user, _message("который час?", 3))  # an ordinary question goes on
+        await state.exit(user)  # «Назад»: leaving Settings ends the rejection
+        await state.handle(user, _message("который час?", 9))
         assert dispatcher.go_to.await_args.args[1] == "common.consultation"
         assert dispatcher.go_to.await_args.kwargs["context"]["question"] == "который час?"
+
+
+@pytest.mark.asyncio
+async def test_a_new_input_request_ends_the_rejection():
+    state = _state()
+    user = _user("wakatime_key")
+    with patch("states.common.settings.update_intern", new=AsyncMock()):
+        await state._reject_text_input(user, "settings.waka_invalid_key")
+        await state._set_waiting(user, None)  # a menu redraw keeps it
+        assert user["current_context"]["settings_rejected_input"] is True
+        await state._set_waiting(user, "schedule_feed")  # a new input starts afresh
+    assert "settings_rejected_input" not in user["current_context"]
 
 
 @pytest.mark.asyncio
@@ -120,5 +137,24 @@ async def test_a_retyped_zone_after_an_invalid_one_stays_in_settings(monkeypatch
          patch("handlers.get_dispatcher", return_value=dispatcher):
         await state.handle(user, _message("Mars/Olympus", 1))
         await state.handle(user, _message("Asia/Yerevan", 2))
+        await state.handle(user, _message("Asia/Yerevan", 3))
     dispatcher.go_to.assert_not_awaited()
-    assert "settings_rejected_input" not in user["current_context"]  # one retry only
+    assert user["current_context"]["settings_rejected_input"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_saved_zone_ends_an_earlier_rejection():
+    import importlib
+
+    gw = importlib.import_module("clients.gateway_mcp")  # the package re-exports the client object
+    state = _state()
+    state.enter = AsyncMock()
+    user = _user("wakatime_key")
+    gateway = AsyncMock()
+    gateway.set_person_time_zone.return_value = gw.TIME_ZONE_SAVED
+    with patch("states.common.settings.update_intern", new=AsyncMock()), \
+         patch("clients.gateway_mcp.gateway_mcp", gateway), \
+         patch("db.queries.events.log_event", new=AsyncMock()):
+        await state._reject_text_input(user, "settings.waka_invalid_key")
+        await state._save_time_zone(user, "Asia/Yerevan")
+    assert "settings_rejected_input" not in user["current_context"]
