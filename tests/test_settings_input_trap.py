@@ -66,3 +66,59 @@ async def test_valid_time_still_saved():
 
     upd.assert_any_await(1, schedule_time="07:30")
     assert user["current_context"]["settings_waiting_for"] is None
+
+
+# ---- WP-262 F12 review: free text in Settings goes to the agent, but not a retried value
+
+
+def _message(text: str, message_id: int):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(text=text, message_id=message_id)
+
+
+@pytest.mark.asyncio
+async def test_a_retyped_key_after_a_rejection_never_reaches_the_agent(monkeypatch):
+    state = _state()
+    state.enter = AsyncMock()
+    user = _user("wakatime_key")
+    dispatcher = AsyncMock()
+    monkeypatch.setenv("INTERLOCUTOR_THREAD_MODE", "1")
+    bad_key = "waka_0123456789abcdef-typo"
+
+    with patch("states.common.settings.update_intern", new=AsyncMock()), \
+         patch("clients.wakatime.wakatime_client.validate_key", new=AsyncMock(return_value=None)), \
+         patch("handlers.get_dispatcher", return_value=dispatcher):
+        await state.handle(user, _message(bad_key, 1))   # rejected
+        await state.handle(user, _message(bad_key, 2))   # retyped: menu, not the agent
+        dispatcher.go_to.assert_not_awaited()
+        state.enter.assert_awaited_once()
+
+        await state.handle(user, _message("который час?", 3))  # an ordinary question goes on
+        assert dispatcher.go_to.await_args.args[1] == "common.consultation"
+        assert dispatcher.go_to.await_args.kwargs["context"]["question"] == "который час?"
+
+
+@pytest.mark.asyncio
+async def test_a_retyped_zone_after_an_invalid_one_stays_in_settings(monkeypatch):
+    import importlib
+
+    gw = importlib.import_module("clients.gateway_mcp")  # the package re-exports the client object
+    from states.common import time_zone_settings as tz_screen
+
+    state = _state()
+    state.enter = AsyncMock()
+    user = _user(tz_screen.WAITING_FIELD)
+    dispatcher = AsyncMock()
+    gateway = AsyncMock()
+    gateway.set_person_time_zone.return_value = gw.TIME_ZONE_INVALID
+    monkeypatch.setenv("INTERLOCUTOR_THREAD_MODE", "1")
+
+    with patch("states.common.settings.update_intern", new=AsyncMock()), \
+         patch("clients.gateway_mcp.gateway_mcp", gateway), \
+         patch("db.queries.events.log_event", new=AsyncMock()), \
+         patch("handlers.get_dispatcher", return_value=dispatcher):
+        await state.handle(user, _message("Mars/Olympus", 1))
+        await state.handle(user, _message("Asia/Yerevan", 2))
+    dispatcher.go_to.assert_not_awaited()
+    assert "settings_rejected_input" not in user["current_context"]  # one retry only
