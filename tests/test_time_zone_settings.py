@@ -266,3 +266,37 @@ def test_traces_and_logs_keep_only_the_prefix_of_a_zone_button():
     assert callback_label("tz_pick:7") == "tz_pick:*"
     assert callback_label("upd_language") == "upd_language"
     assert callback_label(None) == "empty"
+
+
+# ---- a question typed in the settings menu goes to the agent (F12 live check, 2026-12-01)
+
+
+async def test_a_question_in_settings_goes_to_the_agent_unless_a_value_is_awaited(monkeypatch):
+    from types import SimpleNamespace
+
+    state, user = _state_and_user()
+    state._handle_text_input = AsyncMock()
+    dispatcher = MagicMock()
+    dispatcher.go_to = AsyncMock()
+    monkeypatch.setenv("INTERLOCUTOR_THREAD_MODE", "1")
+    question = SimpleNamespace(text="который час?", message_id=41)
+    with patch("handlers.get_dispatcher", return_value=dispatcher):
+        await state.handle(user, question)
+        assert dispatcher.go_to.await_args.args[1] == "common.consultation"
+        assert dispatcher.go_to.await_args.kwargs["context"] == {
+            "question": "который час?", "turn_ref": "m41"
+        }
+        state.enter.assert_not_awaited()
+
+        # A value the screen asked for is still taken as that value, not as a question.
+        dispatcher.go_to.reset_mock()
+        user["current_context"]["settings_waiting_for"] = tz_screen.WAITING_FIELD
+        await state.handle(user, SimpleNamespace(text="Asia/Yerevan", message_id=42))
+        state._handle_text_input.assert_awaited_once()
+        dispatcher.go_to.assert_not_awaited()
+
+        # Punctuation alone redraws the menu, as before.
+        user["current_context"] = {}
+        await state.handle(user, SimpleNamespace(text=" . ", message_id=43))
+        dispatcher.go_to.assert_not_awaited()
+        state.enter.assert_awaited_once()
