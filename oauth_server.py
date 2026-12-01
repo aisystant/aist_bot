@@ -2196,6 +2196,13 @@ _INSTALL_ACCOUNT_UNKNOWN_HTML = """<!DOCTYPE html>
 </body></html>"""
 
 
+def _client_address(request: web.Request) -> str:
+    """The address the platform proxy saw: the LAST X-Forwarded-For entry (the first can be forged by the client)."""
+    forwarded = request.headers.get("X-Forwarded-For", "")
+    last = forwarded.split(",")[-1].strip() if forwarded else ""
+    return last or request.remote or "unknown"
+
+
 def _install_attempt_blocked(request: web.Request, chat_id: Optional[int]) -> bool:
     """True if over the limit; otherwise record this attempt. Refused attempts are not
     recorded, so the window ends 10 minutes after the last allowed attempt."""
