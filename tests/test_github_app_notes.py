@@ -116,13 +116,17 @@ async def test_cmd_github_offers_app_install_when_flag_enabled_and_not_connected
          patch("clients.github_oauth.github_oauth", oauth), \
          patch("handlers.github.GITHUB_APP_NOTES_ENABLED", True), \
          patch.dict("os.environ", {"GITHUB_APP_SLUG": "aisystant-personal-guide",
-                                    "WEBHOOK_URL": "https://bot.example.com"}):
+                                    "WEBHOOK_URL": "https://bot.example.com",
+                                    "GITHUB_APP_WEBHOOK_SECRET": "test-state-secret"}):
         mock_get_intern.return_value = {"language": "ru"}
         await cmd_github(message)
 
-    keyboard = message.answer.call_args.kwargs.get("reply_markup") or message.answer.call_args[1]["reply_markup"]
-    install_url = keyboard.inline_keyboard[0][0].url
-    assert install_url == "https://bot.example.com/auth/github_app/setup?telegram_user_id=999"
+        keyboard = message.answer.call_args.kwargs.get("reply_markup") or message.answer.call_args[1]["reply_markup"]
+        install_url = keyboard.inline_keyboard[0][0].url
+        prefix = "https://bot.example.com/auth/github_app/setup?link="
+        assert install_url.startswith(prefix)
+        from clients.github_app import SETUP_LINK_CONTEXT, SETUP_LINK_MAX_AGE_SECONDS, verify_chat_token
+        assert verify_chat_token(install_url[len(prefix):], SETUP_LINK_CONTEXT, SETUP_LINK_MAX_AGE_SECONDS) == 999
 
 
 @pytest.mark.asyncio
