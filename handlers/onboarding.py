@@ -73,7 +73,10 @@ async def _personal_guide_button(chat_id: int) -> list[InlineKeyboardButton] | N
     webhook_url = os.getenv("WEBHOOK_URL", "").rstrip("/")
     if not app_slug or not webhook_url:
         return None
-    setup_url = f"{webhook_url}/auth/github_app/setup?telegram_user_id={chat_id}"
+    from clients.github_app import setup_link
+    setup_url = setup_link(webhook_url, chat_id)
+    if not setup_url:
+        return None
     return [InlineKeyboardButton(
         text="📚 Подключи личное руководство",
         url=setup_url,
