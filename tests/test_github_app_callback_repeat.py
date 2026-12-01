@@ -11,44 +11,32 @@
 installation, обслуживающей ещё и Персональное руководство).
 """
 
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from oauth_server import github_app_callback_handler
+from oauth_server import _bind_installation
 
-
-def _make_request(installation_id: str = "777", state: str = "valid-state"):
-    request = MagicMock()
-    request.query = {
-        "installation_id": installation_id,
-        "setup_action": "update",
-        "state": state,
-    }
-    return request
+# WP-262 F3b: repo selection lives in _bind_installation, which runs after the
+# callback's checks (and, for a not yet bound installation, after confirmation).
 
 
 @pytest.mark.asyncio
 async def test_repeat_callback_preserves_existing_repo_without_crashing():
     """Установка уже привязана к repoA; repoA всё ещё в selection → repo_full_name
     остаётся repoA, `selected_repo` разрешается (не UnboundLocalError)."""
-    request = _make_request()
-
     repos = [
         {"full_name": "owner/repoA", "private": False},
         {"full_name": "owner/repoB", "private": True},
     ]
 
-    with patch("oauth_server._verify_app_setup_state", return_value=999), \
-         patch("clients.github_app.get_installation_repos", new_callable=AsyncMock) as mock_repos, \
+    with patch("clients.github_app.get_installation_repos", new_callable=AsyncMock) as mock_repos, \
          patch("clients.github_app.set_repo_private", new_callable=AsyncMock) as mock_set_private, \
-         patch("db.queries.github_app.find_user_by_installation_id", new_callable=AsyncMock) as mock_find, \
          patch("db.queries.github_app.save_app_installation", new_callable=AsyncMock) as mock_save:
         mock_repos.return_value = repos
-        mock_find.return_value = {"app_repo_full_name": "owner/repoA"}
         mock_save.return_value = (True, "updated")
 
-        response = await github_app_callback_handler(request)
+        response = await _bind_installation(999, 777, {"chat_id": 999, "app_repo_full_name": "owner/repoA"})
 
     assert response.status == 200
     mock_save.assert_awaited_once()
@@ -63,19 +51,14 @@ async def test_repeat_callback_preserves_existing_repo_without_crashing():
 @pytest.mark.asyncio
 async def test_first_time_callback_uses_first_repo():
     """Нет предыдущей привязки → используем repos[0], как раньше (поведение не меняется)."""
-    request = _make_request()
-
     repos = [{"full_name": "owner/only-repo", "private": True}]
 
-    with patch("oauth_server._verify_app_setup_state", return_value=999), \
-         patch("clients.github_app.get_installation_repos", new_callable=AsyncMock) as mock_repos, \
-         patch("db.queries.github_app.find_user_by_installation_id", new_callable=AsyncMock) as mock_find, \
+    with patch("clients.github_app.get_installation_repos", new_callable=AsyncMock) as mock_repos, \
          patch("db.queries.github_app.save_app_installation", new_callable=AsyncMock) as mock_save:
         mock_repos.return_value = repos
-        mock_find.return_value = None  # первая привязка — записи ещё нет
         mock_save.return_value = (True, "inserted")
 
-        response = await github_app_callback_handler(request)
+        response = await _bind_installation(999, 777, None)  # первая привязка — записи ещё нет
 
     assert response.status == 200
     saved_repo_full_name = mock_save.await_args.args[2]
@@ -86,20 +69,15 @@ async def test_first_time_callback_uses_first_repo():
 async def test_previous_repo_dropped_from_selection_falls_back_to_first():
     """Прежний репо больше не в installation (пользователь убрал его на GitHub) →
     fallback на repos[0], не падаем на отсутствующем repoOld."""
-    request = _make_request()
-
     repos = [{"full_name": "owner/repoNew", "private": False}]
 
-    with patch("oauth_server._verify_app_setup_state", return_value=999), \
-         patch("clients.github_app.get_installation_repos", new_callable=AsyncMock) as mock_repos, \
+    with patch("clients.github_app.get_installation_repos", new_callable=AsyncMock) as mock_repos, \
          patch("clients.github_app.set_repo_private", new_callable=AsyncMock), \
-         patch("db.queries.github_app.find_user_by_installation_id", new_callable=AsyncMock) as mock_find, \
          patch("db.queries.github_app.save_app_installation", new_callable=AsyncMock) as mock_save:
         mock_repos.return_value = repos
-        mock_find.return_value = {"app_repo_full_name": "owner/repoOld"}
         mock_save.return_value = (True, "updated")
 
-        response = await github_app_callback_handler(request)
+        response = await _bind_installation(999, 777, {"chat_id": 999, "app_repo_full_name": "owner/repoOld"})
 
     assert response.status == 200
     saved_repo_full_name = mock_save.await_args.args[2]

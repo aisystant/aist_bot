@@ -7,6 +7,7 @@ github-app-slug-fix): ownership-check (сетевой, fail-closed) обязан
 в 503 для пользователя с давно и корректно подключённым приложением.
 """
 
+import time
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -20,6 +21,11 @@ def _request(installation_id: int = 555, state: str = "", setup_action: str = "i
     if state:
         query += f"&state={state}"
     return make_mocked_request("GET", f"/auth/github_app/callback?{query}")
+
+
+@pytest.fixture(autouse=True)
+def _fresh_attempt_limiter(monkeypatch):
+    monkeypatch.setattr(oauth_server, "_install_attempts", oauth_server._make_install_attempt_limiter())
 
 
 @pytest.fixture(autouse=True)
@@ -67,16 +73,30 @@ async def test_fresh_install_ownership_check_failure_returns_503_without_saving(
     save_mock.assert_not_called()
 
 
-async def test_fresh_install_ownership_check_success_proceeds_to_save():
+async def test_fresh_install_ownership_check_success_asks_for_confirmation():
+    """WP-262 F3b: a not yet bound installation is saved only after confirmation."""
+    from clients.github_app import InstallationFacts
+
     state = oauth_server._make_app_setup_state(42)
     with patch("clients.github_app.verify_installation_belongs_to_app",
                AsyncMock(return_value=True)), \
-         patch("clients.github_app.get_installation_repos",
-               AsyncMock(return_value=[{"full_name": "tseren/DS-personal-guide", "private": True}])), \
+         patch("clients.github_app.get_installation_facts",
+               AsyncMock(return_value=InstallationFacts(created_at=time.time(), account_login="tseren"))), \
+         patch("db.queries.github_app.find_user_by_installation_id", AsyncMock(return_value=None)), \
+         patch("oauth_server._bot_instance", _named_bot()), \
          patch("db.queries.github_app.save_app_installation",
                AsyncMock(return_value=(True, "ok"))) as save_mock:
         resp = await oauth_server.github_app_callback_handler(_request(state=state))
 
     assert resp.status == 200
-    assert "установлен" in resp.text.lower()
-    save_mock.assert_awaited_once_with(42, 555, "tseren/DS-personal-guide", "tseren")
+    assert "Подтвердите подключение" in resp.text
+    save_mock.assert_not_called()
+
+
+def _named_bot():
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    bot = MagicMock()
+    bot.get_chat = AsyncMock(return_value=SimpleNamespace(id=42, username="tseren", first_name="T", last_name=None))
+    return bot

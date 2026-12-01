@@ -76,6 +76,7 @@ SETUP_LINK_CONTEXT = "setup-link."
 INSTALL_STATE_CONTEXT = ""
 SETUP_LINK_MAX_AGE_SECONDS = 24 * 3600
 INSTALL_STATE_MAX_AGE_SECONDS = 2 * 3600
+INSTALL_CONFIRM_MAX_AGE_SECONDS = 30 * 60
 
 
 def _chat_token_secret() -> Optional[str]:
@@ -121,6 +122,12 @@ def verify_chat_token(
         return None
     expected = _chat_token_signature(secret, context, chat_id, ts)
     return chat_id if hmac.compare_digest(signature.encode(), expected.encode()) else None
+
+
+def chat_token_issued_at(token: str) -> Optional[int]:
+    """Issue time of a token; call only after verify_chat_token accepted it."""
+    parts = token.split(".", 2)
+    return int(parts[1]) if len(parts) == 3 and parts[1].isascii() and parts[1].isdigit() else None
 
 
 def setup_link(base_url: str, chat_id: int) -> Optional[str]:
@@ -238,6 +245,40 @@ async def verify_installation_belongs_to_app(installation_id: int, timeout: int 
     таймаут, не-200, mismatch) → False — вызывающий код обязан отказать в
     сохранении установки, не считать отсутствие ответа успехом.
     """
+    return await _get_own_installation(installation_id, timeout) is not None
+
+
+@dataclass(frozen=True)
+class InstallationFacts:
+    created_at: float  # unix seconds
+    account_login: str
+
+
+async def get_installation_facts(installation_id: int, timeout: int = 5) -> Optional[InstallationFacts]:
+    """When and on which GitHub account our App's installation was created; None if unknown.
+
+    WP-262 F3b: an installation bound to nobody may only be claimed by a flow
+    started before it was created, so old orphans cannot be claimed by guessing ids.
+    """
+    from datetime import datetime
+
+    data = await _get_own_installation(installation_id, timeout)
+    if data is None:
+        return None
+    try:
+        created = datetime.fromisoformat(str(data["created_at"]).replace("Z", "+00:00"))
+    except (KeyError, ValueError) as e:
+        logger.warning(
+            "[GitHubApp] gate=installation_facts_unknown installation_id=%d reason=%s",
+            installation_id, e,
+        )
+        return None
+    login = str((data.get("account") or {}).get("login") or "")
+    return InstallationFacts(created_at=created.timestamp(), account_login=login)
+
+
+async def _get_own_installation(installation_id: int, timeout: int = 5) -> Optional[dict]:
+    """GET /app/installations/{id}; the body only if it belongs to our App, else None."""
     try:
         app_id, _ = _load_app_credentials()
     except RuntimeError as e:
@@ -245,7 +286,7 @@ async def verify_installation_belongs_to_app(installation_id: int, timeout: int 
             "[GitHubApp] gate=ownership_check_skipped installation_id=%d reason=%s",
             installation_id, e,
         )
-        return False
+        return None
 
     try:
         app_jwt = generate_app_jwt()
@@ -264,14 +305,14 @@ async def verify_installation_belongs_to_app(installation_id: int, timeout: int 
                         "status=%d body=%s",
                         installation_id, app_id, resp.status, body[:200],
                     )
-                    return False
+                    return None
                 data = await resp.json()
     except Exception as e:
         logger.warning(
             "[GitHubApp] gate=ownership_check_failed installation_id=%d app_id=%s reason=%s: %s",
             installation_id, app_id, type(e).__name__, e,
         )
-        return False
+        return None
 
     remote_app_id = str(data.get("app_id", "")).strip()
     if remote_app_id != app_id:
@@ -280,8 +321,8 @@ async def verify_installation_belongs_to_app(installation_id: int, timeout: int 
             "remote_app_id=%s",
             installation_id, app_id, remote_app_id,
         )
-        return False
-    return True
+        return None
+    return data
 
 
 def generate_app_jwt() -> str:
