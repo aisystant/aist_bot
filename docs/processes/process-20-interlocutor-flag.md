@@ -45,7 +45,7 @@
 
 - Ключ повтора: `{chat_id}:m{message_id}` для сообщения, `{chat_id}:c{callback_id}` для нажатия; агент по тому же ключу и тому же тексту возвращает записанный ход (`service.py`, повтор по `turn_id`), по другому тексту отвечает 409.
 - Историю (`history`) бот агенту не шлёт. Бесплатные роли и «Подробнее» остаются на прежнем пути с историей.
-- Time zone (WP-262 wave 0, defect I-6): both paths, the retry included, send the profile's IANA zone (`users.timezone`) as `timezone` next to `language`; a profile without a zone sends no field (never null). The agent validates the zone. An agent without this field answers 422 (`extra="forbid"`), so the agent is deployed before the bot and rolled back after it.
+- Time zone (WP-262 F12): the bot sends no zone. The agent reads the person's own zone from the platform profile (gateway tool `person_time_zone`, digital twin indicator). The person sets it in Settings → Time zone; the bot passes the choice to `set_person_time_zone`, the platform validates and stores it (`states/common/time_zone_settings.py`). The bot column `users.timezone` (default Europe/Moscow) is not used for the agent.
 - Нить стирается запросом `DELETE /v1/thread` при выходе из консультации, при таймауте сессии (15 мин, перед новым вопросом), при «Завершить» и по кнопке «Забыть разговор». Стирание идёт только если агент в этом разговоре отвечал (метка `agent_thread_live` в контексте сессии; ответы прежнего пути её не ставят). Если запрос не прошёл, ставится метка `agent_thread_dirty`: следующий вопрос сначала повторяет стирание, а нить без этого живёт до 30 минут (срок агента). Кнопка «Забыть разговор» после неудачи остаётся, текст честно говорит о сроке.
 - Замок по чату: ход и стирание одного человека не пересекаются в пределах одного процесса бота.
 - Простой текст в главном меню (после /start) уходит в консультацию, пока режим включён.
@@ -62,4 +62,4 @@
 ## Безопасность
 
 Пропуск идёт только в заголовке и не пишется в журнал; в журнал бота пишутся код исхода и
-длительность, без вопросов и ответов. Тесты: `tests/test_interlocutor_client.py`, `tests/test_interlocutor_thread_mode.py`, `tests/test_interlocutor_timezone.py`.
+длительность, без вопросов и ответов. Тесты: `tests/test_interlocutor_client.py`, `tests/test_interlocutor_thread_mode.py`, `tests/test_time_zone_settings.py`.

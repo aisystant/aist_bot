@@ -255,9 +255,6 @@ def _row_to_dict(row) -> dict:
         # Tier cache (WP-52 / WP-85) — persisted in public.users, parsed by onboarding
         'tier': safe_get('tier', None),
 
-        # IANA time zone of the person (WP-262 wave 0, defect I-6): forwarded to the platform agent.
-        'timezone': safe_get('timezone', None),
-
         # Scheduler exhaustion guard (BE5-fix)
         'retry_exhausted_date': safe_get('retry_exhausted_date', None),
     }
