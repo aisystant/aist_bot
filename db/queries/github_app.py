@@ -46,7 +46,7 @@ async def save_app_installation(
             # WP-262 F3b: two chats confirming the same installation at once must not
             # both bind it. Serialise per installation and re-check inside the transaction.
             await conn.execute(
-                "SELECT pg_advisory_xact_lock(hashtext('github_app_installation'), ($1 % 2147483647)::int)",
+                "SELECT pg_advisory_xact_lock(hashtext('github_app_installation'), ($1::bigint % 2147483647)::int)",
                 installation_id,
             )
             holder = await conn.fetchval(

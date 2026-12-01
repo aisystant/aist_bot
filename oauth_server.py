@@ -2175,8 +2175,10 @@ def _make_install_attempt_limiter():
     return FailureLimiter(_INSTALL_MAX_ATTEMPTS, _INSTALL_ATTEMPT_WINDOW_SEC)
 
 
-# WP-262 F3b: every callback/confirm attempt counts, per client address and per chat,
-# so guessing installation ids for a fresh unbound installation is impractical.
+# WP-262 F3b: callback/confirm attempts are counted per chat when the request carries a
+# valid signed state/token (guessing installation ids with one's own state is capped), and
+# per client address only when it does not - so unsigned junk, even from a shared proxy
+# address, never locks out people who arrive with a valid link.
 _install_attempts = _make_install_attempt_limiter()
 
 _INSTALL_TOO_MANY_HTML = """<!DOCTYPE html>
@@ -2195,14 +2197,13 @@ _INSTALL_ACCOUNT_UNKNOWN_HTML = """<!DOCTYPE html>
 
 
 def _install_attempt_blocked(request: web.Request, chat_id: Optional[int]) -> bool:
-    """Record one attempt for the address (and chat, when known); True if over the limit."""
-    keys = [f"addr:{_client_address(request)}"]
-    if chat_id is not None:
-        keys.append(f"chat:{chat_id}")
-    blocked = any(_install_attempts.blocked(key) for key in keys)
-    for key in keys:
-        _install_attempts.record(key)
-    return blocked
+    """True if over the limit; otherwise record this attempt. Refused attempts are not
+    recorded, so the window ends 10 minutes after the last allowed attempt."""
+    key = f"chat:{chat_id}" if chat_id is not None else f"addr:{_client_address(request)}"
+    if _install_attempts.blocked(key):
+        return True
+    _install_attempts.record(key)
+    return False
 
 _INSTALLATION_UNVERIFIED_HTML = """<!DOCTYPE html>
 <html><head><title>Установка не проверена</title><meta charset="utf-8"></head>
