@@ -237,6 +237,11 @@ class SettingsState(BaseState):
         if waiting_for:
             return await self._handle_text_input(user, waiting_for, text, message)
 
+        # Nothing is being asked for, so this is a question, not a setting: the person just
+        # picked a time zone and asked "what time is it?" (WP-262 F12 live check).
+        from states.common.free_text import hand_to_agent
+        if await hand_to_agent(user, message):
+            return None
         await self.enter(user)
         return None
 
