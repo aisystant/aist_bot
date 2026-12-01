@@ -180,10 +180,10 @@ INITIATIVE_PENDING: frozenset[tuple[str, str]] = frozenset({
     ("handlers/showcase.py", "_send_seminar_access"),
     ("handlers/workshop.py", "_send_direct_masterskaya_invite"),
     ("handlers/workshop.py", "_send_invite_by_count"),
+    ("oauth_server.py", "_bind_installation"),  # WP-262 F3b: moved from github_app_callback_handler
     ("oauth_server.py", "_ory_already_linked_response"),
     ("oauth_server.py", "_ory_guard_response"),
     ("oauth_server.py", "chatwoot_webhook_handler"),
-    ("oauth_server.py", "github_app_callback_handler"),
     ("oauth_server.py", "github_callback_handler"),
     ("oauth_server.py", "google_calendar_callback_handler"),
     ("oauth_server.py", "internal_notify_handler"),
