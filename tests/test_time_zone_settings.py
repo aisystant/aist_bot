@@ -210,7 +210,7 @@ async def test_a_typed_zone_goes_to_the_platform_and_a_wrong_one_is_explained():
     assert "Не знаю такого пояса" in state.send.call_args[0][1]
     state._set_waiting.assert_awaited_with(user, None)
     # The answer asks for another name, so the next message is a retry, not a question.
-    state._save_input_state.assert_awaited_once_with(user, None, rejected=True)
+    state._save_input_state.assert_awaited_once_with(user, None, rejected_field="time_zone")
 
 
 async def test_the_screen_shows_the_profile_zone():
