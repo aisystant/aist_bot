@@ -30,6 +30,10 @@ from i18n import t, get_language_name, SUPPORTED_LANGUAGES
 from db.queries.users import get_intern, update_intern
 from config import MULTILANG_ENABLED
 
+# current_context flag: the last typed value was rejected, so the next message is a retry,
+# not a question for the agent (WP-262 F12 review: a retyped WakaTime key must not reach the LLM).
+REJECTED_INPUT_KEY = 'settings_rejected_input'
+
 logger = logging.getLogger(__name__)
 
 
@@ -97,14 +101,22 @@ class SettingsState(BaseState):
             return user.get('chat_id')
         return getattr(user, 'chat_id', None)
 
-    async def _set_waiting(self, user, field: str | None) -> None:
-        """Сохраняем waiting_for в current_context (персистентно в БД)."""
+    async def _save_input_state(self, user, field: str | None, rejected: bool) -> None:
+        """Persist the awaited field and whether the last typed value was just rejected."""
         chat_id = self._get_chat_id(user)
         ctx = user.get('current_context', {}) if isinstance(user, dict) else {}
         ctx['settings_waiting_for'] = field
+        if rejected:
+            ctx[REJECTED_INPUT_KEY] = True
+        else:
+            ctx.pop(REJECTED_INPUT_KEY, None)
         await update_intern(chat_id, current_context=ctx)
         if isinstance(user, dict):
             user['current_context'] = ctx
+
+    async def _set_waiting(self, user, field: str | None) -> None:
+        """Сохраняем waiting_for в current_context (персистентно в БД)."""
+        await self._save_input_state(user, field, rejected=False)
 
     async def _reject_text_input(self, user, error_key: str) -> None:
         """Report invalid input and leave input mode.
@@ -115,8 +127,17 @@ class SettingsState(BaseState):
         input from the settings button.
         """
         lang = self._get_lang(user)
-        await self._set_waiting(user, None)
+        await self._save_input_state(user, None, rejected=True)
         await self.send(user, f"{t(error_key, lang)}\n{t('settings.input_cancelled_hint', lang)}")
+
+    async def _take_rejected_input(self, user) -> bool:
+        """True once right after a rejected value: the next message is most likely the same
+        value retyped (a WakaTime key, a time, an amount) and must not go to the agent."""
+        ctx = user.get('current_context', {}) if isinstance(user, dict) else {}
+        if not ctx.get(REJECTED_INPUT_KEY):
+            return False
+        await self._save_input_state(user, None, rejected=False)
+        return True
 
     def _get_waiting(self, user) -> str | None:
         """Читаем waiting_for из current_context."""
@@ -238,8 +259,12 @@ class SettingsState(BaseState):
             return await self._handle_text_input(user, waiting_for, text, message)
 
         # Nothing is being asked for, so this is a question, not a setting: the person just
-        # picked a time zone and asked "what time is it?" (WP-262 F12 live check).
+        # picked a time zone and asked "what time is it?" (WP-262 F12 live check). Right after
+        # a rejected value the text is a retry, possibly a secret: redraw the menu instead.
         from states.common.free_text import hand_to_agent
+        if await self._take_rejected_input(user):
+            await self.enter(user)
+            return None
         if await hand_to_agent(user, message):
             return None
         await self.enter(user)
@@ -528,7 +553,7 @@ class SettingsState(BaseState):
 
     async def _save_time_zone(self, user, name: str) -> Optional[str]:
         """The platform validates and stores the name; the bot only reports the outcome."""
-        from clients.gateway_mcp import gateway_mcp
+        from clients.gateway_mcp import TIME_ZONE_INVALID, gateway_mcp
         from db.queries.events import log_event
 
         chat_id = self._get_chat_id(user)
@@ -538,6 +563,9 @@ class SettingsState(BaseState):
         # The zone itself is not logged: only that the setting was attempted and how it ended.
         await log_event(chat_id, 'settings_changed', {'field': tz_screen.WAITING_FIELD, 'outcome': outcome})
         await self.enter(user)
+        if outcome == TIME_ZONE_INVALID:
+            # The answer asks for another name; a retyped one must not go to the agent.
+            await self._save_input_state(user, None, rejected=True)
         return None
 
     async def _show_language_options(self, user, callback: CallbackQuery) -> Optional[str]:
