@@ -41,8 +41,29 @@ async def save_app_installation(
     Returns (success, error_message_or_status).
     """
     pool = await get_secrets_pool()
-    async with pool.acquire() as conn:
+    async with pool.acquire() as conn, conn.transaction():
         try:
+            # WP-262 F3b: two chats confirming the same installation at once must not
+            # both bind it. Serialise per installation and re-check inside the transaction.
+            await conn.execute(
+                "SELECT pg_advisory_xact_lock(hashtext('github_app_installation'), ($1::bigint % 2147483647)::int)",
+                installation_id,
+            )
+            holder = await conn.fetchval(
+                """
+                SELECT chat_id FROM public.github_connections
+                WHERE app_installation_id = $1 AND chat_id <> $2
+                LIMIT 1
+                """,
+                installation_id, chat_id,
+            )
+            if holder is not None:
+                logger.warning(
+                    "[GitHubApp] save_app_installation: installation_id=%d already bound to another chat",
+                    installation_id,
+                )
+                return False, "bound_to_other_chat"
+
             # Path 1: UPDATE если запись с таким chat_id есть
             updated = await conn.fetchval(
                 """
