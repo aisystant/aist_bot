@@ -23,11 +23,9 @@ def _request(installation_id: int = 555, state: str = "", setup_action: str = "i
 
 
 @pytest.fixture(autouse=True)
-def _no_state_secret(monkeypatch):
-    # _make_app_setup_state/_verify_app_setup_state без секрета работают в
-    # согласованном dev-режиме ("<chat_id>.<ts>.dev") — не нужен реальный HMAC.
-    monkeypatch.delenv("GITHUB_APP_WEBHOOK_SECRET", raising=False)
-    monkeypatch.delenv("INTERNAL_NOTIFY_SECRET", raising=False)
+def _state_secret(monkeypatch):
+    # The install state is always signed now (WP-262 F3b: no unsigned dev mode).
+    monkeypatch.setenv("GITHUB_APP_WEBHOOK_SECRET", "test-state-secret")
 
 
 async def test_stale_state_with_existing_installation_skips_network_ownership_check():

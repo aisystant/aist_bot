@@ -154,7 +154,11 @@ async def cmd_connect_guide(message: Message):
             )
             return
 
-    setup_url = f"{base_url}/auth/github_app/setup?telegram_user_id={chat_id}"
+    from clients.github_app import setup_link
+    setup_url = setup_link(base_url, chat_id)
+    if not setup_url:
+        await message.answer("⚠️ Подключение GitHub App не настроено. Напиши администратору.")
+        return
     keyboard = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="📥 Установить GitHub App", url=setup_url)],
     ])
