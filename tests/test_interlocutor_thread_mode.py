@@ -351,6 +351,43 @@ async def test_a_failed_background_write_is_logged(caplog):
     assert not consultation_module._background_tasks
 
 
+async def test_forget_pressed_while_the_answer_is_being_sent_leaves_no_live_marker(mode_on):
+    stored = {}
+    answer_is_being_sent, forget_may_finish = asyncio.Event(), asyncio.Event()
+    state, ctx = make_state(), {}
+
+    async def save(chat_id, context):
+        stored.clear()
+        stored.update(context)
+
+    async def send(user, text, **kwargs):
+        if "ответ агента" in text:
+            answer_is_being_sent.set()
+            await forget_may_finish.wait()
+
+    async def read_intern(chat_id):
+        return {"current_context": dict(stored)}
+
+    async def write_intern(chat_id, current_context):
+        await save(chat_id, current_context)
+
+    state._save_session_context = AsyncMock(side_effect=save)
+    state.send = AsyncMock(side_effect=send)
+    with patch.object(ic, "turn", _results((ic.KIND_ANSWER, answer("ответ агента")))), \
+         patch.object(ic, "forget", AsyncMock(return_value="forgotten")), \
+         patch("db.queries.users.get_intern", AsyncMock(side_effect=read_intern)), \
+         patch("db.queries.users.update_intern", AsyncMock(side_effect=write_intern)), \
+         patch("db.queries.activity.record_active_day", AsyncMock()):
+        turn_task = asyncio.create_task(state._answer_via_interlocutor(
+            SimpleNamespace(), OWNER, "вопрос", ctx, "ru", paid_access=True, turn_ref="m10", notes=None,
+        ))
+        await answer_is_being_sent.wait()
+        await consultation_module.forget_conversation(OWNER, "ru")
+        forget_may_finish.set()
+        await turn_task
+    assert "agent_thread_live" not in stored
+
+
 async def test_two_temporary_failures_give_one_unavailable_message_and_one_turn_id(mode_on, no_real_sleep_or_db):
     state, ctx = make_state(), {}
     turn = _results((ic.KIND_RETRIABLE, None), (ic.KIND_RETRIABLE, None))
