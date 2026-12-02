@@ -7,6 +7,7 @@
 import asyncio
 import os
 import sys
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -242,8 +243,112 @@ async def test_thread_mode_shows_the_answer_without_history_and_offers_to_forget
     last = state.send.await_args_list[-1]
     assert "ответ агента" in last.args[1]
     assert last.kwargs["reply_markup"].inline_keyboard[0][0].callback_data == "qa_forget"
-    assert ctx["consultation_history"][-1]["q"] == "вопрос"  # the bot copy is still written (rollback)
+    assert ctx["consultation_history"] == [{"q": "было", "a": "ответ"}]  # B1: no new bot copy
     assert ctx["agent_thread_live"] is True  # the agent now holds this person's thread
+
+
+async def test_b1_agent_answer_stores_only_the_live_markers_in_one_write(mode_on):
+    state, ctx = make_state(), {}
+    turn = _results((ic.KIND_ANSWER, answer("ответ агента")))
+    active_day = AsyncMock()
+    before = time.time()
+    with patch.object(ic, "turn", turn), patch("db.queries.activity.record_active_day", active_day):
+        assert await state._answer_via_interlocutor(
+            SimpleNamespace(), OWNER, "вопрос", ctx, "ru", paid_access=True, turn_ref="m10", notes=None,
+        ) is True
+        await asyncio.sleep(0)
+    state._save_session_context.assert_awaited_once()
+    saved_chat_id, saved = state._save_session_context.await_args.args
+    assert saved_chat_id == OWNER
+    assert "consultation_history" not in saved
+    assert saved["agent_thread_live"] is True
+    assert saved["consultation_last_activity"] >= before
+    active_day.assert_awaited_once_with(OWNER, "question_asked", mode="marathon")
+
+
+def _thread_session(**extra):
+    return {"agent_thread_live": True, "consultation_last_activity": time.time(), **extra}
+
+
+async def _reply(state, ctx, text="да"):
+    user = {"chat_id": OWNER, "current_context": ctx, "language": "ru"}
+    with patch.object(state, "enter", AsyncMock(return_value=None)) as enter:
+        event = await state.handle(user, SimpleNamespace(text=text))
+    return event, enter
+
+
+async def test_b1_short_reply_continues_a_live_agent_thread(mode_on):
+    state = make_state()
+    event, enter = await _reply(state, _thread_session())
+    assert event == "followup"
+    assert enter.await_args.kwargs["context"]["question"] == "да"
+    state.send.assert_not_awaited()
+
+
+async def test_b1_flag_without_activity_time_is_not_a_live_dialog(mode_on):
+    state = make_state()
+    event, enter = await _reply(state, {"agent_thread_live": True})
+    assert event is None
+    enter.assert_not_awaited()
+    state.send.assert_awaited_once()  # the hint, as in an empty session
+
+
+async def test_b1_flag_is_ignored_after_rollback(monkeypatch):
+    monkeypatch.delenv("INTERLOCUTOR_THREAD_MODE", raising=False)
+    state = make_state()
+    event, enter = await _reply(state, _thread_session())
+    assert event is None
+    enter.assert_not_awaited()
+    state.send.assert_awaited_once()
+
+
+async def test_b1_short_reply_after_the_window_ends_and_erases_the_thread(mode_on):
+    state = make_state()
+    ctx = _thread_session(consultation_last_activity=time.time() - 16 * 60)
+    forget = AsyncMock(return_value="forgotten")
+    with patch.object(ic, "forget", forget):
+        event, enter = await _reply(state, ctx)
+    assert event == "done"
+    enter.assert_not_awaited()
+    forget.assert_awaited_once_with(OWNER)
+    saved = state._save_session_context.await_args.args[1]
+    assert "agent_thread_live" not in saved and "consultation_last_activity" not in saved
+
+
+async def test_b1_new_question_after_the_window_erases_the_thread_before_answering(mode_on):
+    state = make_state()
+    ctx = _thread_session(consultation_last_activity=time.time() - 16 * 60)
+    forget = AsyncMock(return_value="forgotten")
+    with patch.object(ic, "forget", forget):
+        event, enter = await _reply(state, ctx, text="новая тема разговора")
+    assert event == "followup"
+    forget.assert_awaited_once_with(OWNER)
+    saved = state._save_session_context.await_args.args[1]
+    assert "agent_thread_live" not in saved and "consultation_last_activity" not in saved
+    assert enter.await_args.kwargs["context"]["question"] == "новая тема разговора"
+
+
+async def test_role_entry_inside_an_agent_conversation_erases_the_thread(mode_on):
+    state = make_state()
+    user = {"chat_id": OWNER, "current_context": _thread_session(), "language": "ru"}
+    forget = AsyncMock(return_value="forgotten")
+    with patch.object(ic, "forget", forget):
+        await state.enter(user, context={"force_role": "navigator"})
+    forget.assert_awaited_once_with(OWNER)
+    saved = state._save_session_context.await_args_list[0].args[1]
+    assert "agent_thread_live" not in saved and "agent_thread_dirty" not in saved
+    assert saved["force_role"] == "navigator"
+
+
+async def test_a_failed_background_write_is_logged(caplog):
+    async def failing():
+        raise RuntimeError("db down")
+
+    consultation_module._in_background(failing(), "active day")
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    assert "background active day failed: RuntimeError" in caplog.text
+    assert not consultation_module._background_tasks
 
 
 async def test_two_temporary_failures_give_one_unavailable_message_and_one_turn_id(mode_on, no_real_sleep_or_db):
