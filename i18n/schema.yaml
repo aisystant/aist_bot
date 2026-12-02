@@ -2993,6 +2993,10 @@ fsm:
     ru: "Кнопка устарела. Используйте /learn для продолжения."
     en: "Button expired. Use /learn to continue."
 
+  mode_button_outdated:
+    ru: "Эта кнопка устарела. Откройте меню или используйте /mode."
+    en: "This button is outdated. Open the menu or use /mode."
+
   see_you_later:
     ru: "Жду вас в {time}! Или /learn"
     en: "See you at {time}! Or /learn"

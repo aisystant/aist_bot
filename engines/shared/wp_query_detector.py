@@ -10,10 +10,12 @@ WP-411 Ф7. Чистые функции (без сети/БД) → полнос�
     семантический индекс — personal_search его не находит. Поэтому бот тянет
     реестр детерминированно по пути (вариант В), но сначала надо понять, что
     вопрос именно про личный реестр РП, а не про устройство системы РП вообще.
+    WP-262 wave 0: the registry is read by the platform tool personal_wp_list with the
+    person's own pass; the bot no longer reads GitHub for it.
 
 Две функции:
     is_wp_query(question)        — классификатор вопроса (личный реестр vs тема)
-    parse_active_registry(md)    — из markdown-реестра → компактный список активных
+    format_wp_rows(rows)         — rows of personal_wp_list -> compact list of active WPs
 """
 
 import re
@@ -113,39 +115,27 @@ def is_wp_query(question: str) -> bool:
     return False
 
 
-def parse_active_registry(markdown: str, max_rows: int = 80) -> str:
-    """Из markdown-реестра WP-REGISTRY.md → компактный список активных РП.
+_STATUS_MARK = {"in_progress": "🔄", "pending": "⏳", "blocked": "🚧"}
 
-    Активная строка: статус 🔄 (in_progress) или ⏳ (pending), номер — чистая
-    цифра (строки done/cancelled обёрнуты в ~~…~~, отбрасываются).
 
-    Колонки реестра: `| # | P | Название | статус | путь | бюджет/комментарий |`.
-    Берём только # + P + Название + статус — без бюджета/ссылок/истории
-    (они повышают риск конфабуляции и едят токены).
+def format_wp_rows(rows: list, max_rows: int = 80) -> str:
+    """Rows of the platform tool personal_wp_list -> compact list of active WPs for the prompt.
+
+    A row is {wp, status, priority, title, progress?}; only number, priority, status and title
+    are kept (budgets, links and history raise the risk of confabulation and cost tokens).
 
     Returns:
-        Строка вида «Активных РП: N\\nРП419 (P3, ⏳): …» или "" если активных нет.
+        «Активных рабочих продуктов: N\\nРП419 (P3, ⏳): …» or "" when there are no usable rows.
     """
     active = []
-    for line in markdown.splitlines():
-        if not line.lstrip().startswith("|"):
+    for row in rows:
+        wp, title = row.get("wp"), str(row.get("title") or "").strip()
+        if wp in (None, "") or not title:
             continue
-        cells = [c.strip() for c in line.split("|")]
-        # cells[0] = '' (до первого |); cells[1]=#, [2]=P, [3]=Название, [4]=статус
-        if len(cells) < 5:
-            continue
-        num = cells[1]
-        if not num.isdigit():  # шапка, разделитель |---|, ~~416~~ (done) → пропуск
-            continue
-        status = cells[4]
-        if "🔄" not in status and "⏳" not in status:
-            continue
-        name_cell = cells[3]
-        if "~~" in name_cell:  # подстраховка: зачёркнутое название
-            continue
-        name = name_cell.replace("**", "").replace("~~", "").strip()
-        proj = cells[2].replace("~~", "").strip()
-        active.append(f"РП{num} ({proj}, {status}): {name}")
+        status = str(row.get("status") or "")
+        mark = _STATUS_MARK.get(status, status)
+        priority = str(row.get("priority") or "—")
+        active.append(f"РП{wp} ({priority}, {mark}): {title}")
 
     if not active:
         return ""
