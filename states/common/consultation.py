@@ -450,6 +450,23 @@ def _build_feedback_keyboard(qa_id: int, refinement_round: int, lang: str) -> In
 _background_tasks: set = set()
 
 
+def _in_background(coro, what: str) -> None:
+    """Run a fire-and-forget write that never blocks the answer.
+
+    The reference is kept until the task ends (a bare task may be collected mid-flight), and a
+    failure is logged here instead of surfacing only as "Task exception was never retrieved".
+    """
+    task = asyncio.create_task(coro)
+    _background_tasks.add(task)
+
+    def _done(finished: asyncio.Task) -> None:
+        _background_tasks.discard(finished)
+        if not finished.cancelled() and finished.exception() is not None:
+            logger.warning(f"[Consultation] background {what} failed: {type(finished.exception()).__name__}")
+
+    task.add_done_callback(_done)
+
+
 def _turn_ref(message) -> Optional[str]:
     """Stable retry key part of a Telegram message: a re-delivered update keeps the same id (F10)."""
     message_id = getattr(message, 'message_id', None)
@@ -667,6 +684,23 @@ class ConsultationState(BaseState):
         return ctx
 
     @staticmethod
+    def _dialog_is_live(ctx: dict) -> bool:
+        """True if this session has a conversation to continue (the timeout is checked by the caller).
+
+        Old path: the bot's own history. Thread mode (release B1): the bot keeps no copy, so an
+        answered agent turn with a recorded activity time counts; the flag alone does not, and it
+        is ignored once the mode is switched off (rollback), because the old path has no history then.
+        """
+        if ctx.get('consultation_history'):
+            return True
+        from engines.shared import interlocutor_client as ic
+        return bool(
+            ic.thread_mode_enabled()
+            and ctx.get('agent_thread_live')
+            and ctx.get('consultation_last_activity')
+        )
+
+    @staticmethod
     def _is_last_answer_in_history(ctx: dict, answer: str) -> bool:
         """True, если answer уже стоит последним ответом бота в истории диалога.
 
@@ -798,6 +832,8 @@ class ConsultationState(BaseState):
                 # правды на сессию). Теперь переиспользуем session_ctx;
                 # active_free_role ставим заново ПОСЛЕ _clear_session, т.к.
                 # она его тоже чистит (новая сессия роли).
+                # The agent's thread ends with the old session too; re-entry skips exit().
+                await self._forget_agent_thread(chat_id, session_ctx, "role_entry")
                 self._clear_session(session_ctx, reason="role_entry")  # New session for role
                 session_ctx['force_role'] = force_role
                 session_ctx['active_free_role'] = force_role
@@ -1186,7 +1222,7 @@ class ConsultationState(BaseState):
                 # Записываем активный день (fire-and-forget)
                 if chat_id:
                     from db.queries.activity import record_active_day
-                    asyncio.create_task(record_active_day(chat_id, 'question_asked', mode=self._get_mode(user)))
+                    _in_background(record_active_day(chat_id, 'question_asked', mode=self._get_mode(user)), "active day")
         except Exception as e:
             logger.warning(f"Consultation history save error: {e}")
 
@@ -1232,7 +1268,7 @@ class ConsultationState(BaseState):
             self._append_history(session_ctx, question, answer)
             await self._save_session_context(chat_id, session_ctx)
             from db.queries.activity import record_active_day
-            asyncio.create_task(record_active_day(chat_id, 'question_asked', mode=self._get_mode(user)))
+            _in_background(record_active_day(chat_id, 'question_asked', mode=self._get_mode(user)), "active day")
         except Exception as e:
             logger.warning(f"[Consultation] interlocutor history save error: {type(e).__name__}")
         return True
@@ -1242,9 +1278,7 @@ class ConsultationState(BaseState):
         """Fire-and-forget counter of release A (F10); a failure never reaches the person."""
         from db.queries import interlocutor_stats
 
-        task = asyncio.create_task(interlocutor_stats.bump(kind, elapsed_ms))
-        _background_tasks.add(task)  # keep a reference: a bare task may be collected mid-flight
-        task.add_done_callback(_background_tasks.discard)
+        _in_background(interlocutor_stats.bump(kind, elapsed_ms), "interlocutor counter")
 
     async def _answer_in_thread_mode(
         self, user, chat_id, question: str, session_ctx: dict, lang: str, *,
@@ -1294,14 +1328,16 @@ class ConsultationState(BaseState):
                 )
             if result.kind == ic.KIND_ANSWER:
                 try:
-                    # The bot copy is still written (rollback by the flag, F10 point 7), but it is not sent.
-                    session_ctx['agent_thread_live'] = True  # the agent holds a thread of this person
-                    self._append_history(session_ctx, question, answer)
+                    # Release B1 (WP-262 F10): the agent holds the thread, the bot keeps no copy of the
+                    # answer. Only the markers of a live conversation are stored, in one write: the flag
+                    # and the activity time (the 15-minute window and short replies depend on them).
+                    session_ctx['agent_thread_live'] = True
+                    session_ctx['consultation_last_activity'] = time.time()
                     await self._save_session_context(chat_id, session_ctx)
                     from db.queries.activity import record_active_day
-                    asyncio.create_task(record_active_day(chat_id, 'question_asked', mode=self._get_mode(user)))
+                    _in_background(record_active_day(chat_id, 'question_asked', mode=self._get_mode(user)), "active day")
                 except Exception as e:
-                    logger.warning(f"[Consultation] interlocutor history save error: {type(e).__name__}")
+                    logger.warning(f"[Consultation] thread live marker save error: {type(e).__name__}")
             return True
         # temporary failure after the retry, or an unexpected answer: the bot does not answer itself
         self._count("unavailable" if result.kind == ic.KIND_RETRIABLE else "error")
@@ -1365,7 +1401,7 @@ class ConsultationState(BaseState):
                 await update_qa_comment(qa_comment_id, text)
                 # Auto-triage (fire-and-forget)
                 from core.feedback_triage import triage_feedback
-                asyncio.create_task(triage_feedback(qa_comment_id, "comment"))
+                _in_background(triage_feedback(qa_comment_id, "comment"), "feedback triage")
                 # Очищаем флаг
                 del ctx['qa_comment_id']
                 ctx['consultation_last_activity'] = time.time()
@@ -1406,7 +1442,7 @@ class ConsultationState(BaseState):
         # Пока диалог жив, любая непустая реплика продолжает его: «да», «ок», «опиши» отвечают на
         # предложение в конце прошлого ответа. В пустой сессии порог 3 символа остаётся: короткий
         # текст там случаен. Реплика без единой буквы или цифры («.», «👍», одинокий «?») вопросом не считается.
-        live_dialog = bool(ctx.get('consultation_history')) and not timed_out
+        live_dialog = self._dialog_is_live(ctx) and not timed_out
         if len(text) >= 3 or (live_dialog and any(ch.isalnum() for ch in text)):
             if timed_out:
                 logger.info(f"[Consultation] Session timeout for chat {chat_id}, but new question received — restarting")
