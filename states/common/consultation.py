@@ -39,6 +39,7 @@ from states.base import BaseState
 from core.registry import registry
 from core.self_knowledge import get_self_knowledge, match_faq
 from engines.shared.structured_lookup import structured_lookup, format_structured_context
+from engines.shared.wp_query_detector import is_wp_query
 from db.queries.qa import save_qa, get_latest_qa_id
 from clients.gateway_mcp import gateway_mcp
 from clients.github_oauth import github_oauth
@@ -507,17 +508,19 @@ async def forget_conversation(chat_id: int, lang: str) -> tuple:
     from db.queries.users import get_intern, update_intern
     from engines.shared import interlocutor_client as ic
 
+    # The context is read and written under the same lock as an agent turn saves its markers:
+    # otherwise a turn in flight could put the "live" flag back after the thread is erased.
     async with ic.chat_lock(chat_id):
         outcome = await ic.forget(chat_id)
-    try:
-        ConsultationState._count(f"forget_{outcome}")
-        intern = await get_intern(chat_id)
-        ctx = dict((intern or {}).get('current_context') or {})
-        ConsultationState._clear_session(None, ctx, reason="forget")
-        _mark_thread_after_forget(ctx, outcome)
-        await update_intern(chat_id, current_context=ctx)
-    except Exception as e:
-        logger.warning(f"[Consultation] forget copy cleanup error: {type(e).__name__}")
+        try:
+            ConsultationState._count(f"forget_{outcome}")
+            intern = await get_intern(chat_id)
+            ctx = dict((intern or {}).get('current_context') or {})
+            ConsultationState._clear_session(None, ctx, reason="forget")
+            _mark_thread_after_forget(ctx, outcome)
+            await update_intern(chat_id, current_context=ctx)
+        except Exception as e:
+            logger.warning(f"[Consultation] forget copy cleanup error: {type(e).__name__}")
     ok = outcome == "forgotten"
     return ok, t('consultation.forgotten' if ok else 'consultation.forget_failed', lang)
 
@@ -930,6 +933,10 @@ class ConsultationState(BaseState):
         # Если вопрос для Навигатора/Диагноста → пропустить FAQ, идти в L3
         _early_role = _detect_role(question) if not is_refinement else None
         _skip_faq = bool(_early_role)  # Отдельный флаг, не перегружаем deep_search
+        # A question about the person's own WP list must reach the registry (L3), not a canned
+        # FAQ reply that only points to /rp (WP-262, acceptance 02.12). The structured lookup
+        # stays: it only adds marathon data to the model context.
+        _own_wp_list = is_wp_query(question)
 
         typing_task = None
         try:
@@ -939,7 +946,7 @@ class ConsultationState(BaseState):
             structured_context = format_structured_context(structured_hit, lang) if structured_hit else ""
 
             # --- L1: FAQ-матч (только если L0 не нашёл структурированных данных) ---
-            faq_answer = None if (deep_search or structured_hit or is_refinement or _skip_faq) else match_faq(question, lang)
+            faq_answer = None if (deep_search or structured_hit or is_refinement or _skip_faq or _own_wp_list) else match_faq(question, lang)
             if faq_answer:
                 _answer_for_history = faq_answer
                 response = self._format_response(faq_answer, [], lang)
@@ -1301,6 +1308,8 @@ class ConsultationState(BaseState):
                     self._count("retry")
                     await asyncio.sleep(ic.RETRY_PAUSE_S)
                     result = await ic.turn(chat_id, question, None, lang, turn_id, send_history=False)
+                if result.kind == ic.KIND_ANSWER:
+                    await self._mark_thread_live(chat_id, session_ctx)
         finally:
             typing_task.cancel()
         self._count("turn", result.ms)
@@ -1324,22 +1333,27 @@ class ConsultationState(BaseState):
                     reply_markup=keyboard if i == len(parts) - 1 else None,
                 )
             if result.kind == ic.KIND_ANSWER:
-                try:
-                    # Release B1 (WP-262 F10): the agent holds the thread, the bot keeps no copy of the
-                    # answer. Only the markers of a live conversation are stored, in one write: the flag
-                    # and the activity time (the 15-minute window and short replies depend on them).
-                    session_ctx['agent_thread_live'] = True
-                    session_ctx['consultation_last_activity'] = time.time()
-                    await self._save_session_context(chat_id, session_ctx)
-                    from db.queries.activity import record_active_day
-                    _in_background(record_active_day(chat_id, 'question_asked', mode=self._get_mode(user)), "active day")
-                except Exception as e:
-                    logger.warning(f"[Consultation] thread live marker save error: {type(e).__name__}")
+                from db.queries.activity import record_active_day
+                _in_background(record_active_day(chat_id, 'question_asked', mode=self._get_mode(user)), "active day")
             return True
         # temporary failure after the retry, or an unexpected answer: the bot does not answer itself
         self._count("unavailable" if result.kind == ic.KIND_RETRIABLE else "error")
         await self.send(user, t('consultation.agent_unavailable', lang))
         return True
+
+    async def _mark_thread_live(self, chat_id, session_ctx: dict) -> None:
+        """Release B1 (WP-262 F10): the agent holds the thread, the bot keeps no copy of the answer.
+
+        Only the markers of a live conversation are stored, in one write: the flag and the activity
+        time (the 15-minute window and short replies depend on them). The caller holds the chat lock,
+        so a "Forget" pressed meanwhile runs after this write and clears it.
+        """
+        session_ctx['agent_thread_live'] = True
+        session_ctx['consultation_last_activity'] = time.time()
+        try:
+            await self._save_session_context(chat_id, session_ctx)
+        except Exception as e:
+            logger.warning(f"[Consultation] thread live marker save error: {type(e).__name__}")
 
     async def _forget_agent_thread(self, chat_id, ctx: dict, reason: str) -> None:
         """Release A: erase the agent's thread when the conversation ends (exit, timeout, "End").
