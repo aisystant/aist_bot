@@ -82,3 +82,4 @@ T0 gate реализован через `resolve_ory_id_from_chat` + `ory_oauth.
 | 2026-04-11 | Создание документа (DOC1.C batch) |
 | 2026-06-06 | Gate упрощён: убрано требование `onboarding_completed` (WP-7 QAR5 fix, commit c3ff15b) |
 | 2026-06-13 | T0 gate: пользователи без Ory-аккаунта перенаправляются на регистрацию (commit 4c7307e) |
+| 2026-12-03 | WP-262: одноразовые коды закрыты. `/connect_external` и `/connect external` сообщают об этом и открывают меню клиентов; `POST /internal/auth/exchange` отвечает 410. Выданные пропуска проверяются, обновляются и отзываются (`/my_clients`) как прежде |
