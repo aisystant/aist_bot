@@ -2,92 +2,18 @@
 DB queries for external client token auth (WP-411 Ф2/Ф4).
 
 Tables:
-    external_auth_codes  — one-time bootstrap codes (TTL 5 min)
     ory_client_tokens    — persistent access+refresh pairs
+
+Issuing through one-time codes is closed (WP-262); issued pairs keep working.
 """
 
 import uuid
-from datetime import datetime, timedelta
 from typing import Optional
 
 from db.connection import get_secrets_pool as get_pool
 from config import get_logger
 
 logger = get_logger(__name__)
-
-AUTH_CODE_TTL_MINUTES = 5
-
-
-async def create_auth_code(chat_id: int, account_id: str, scope: str = "full") -> str:
-    """Creates one-time bootstrap code. Returns code string (UUID)."""
-    code = str(uuid.uuid4())
-    expires_at = datetime.utcnow() + timedelta(minutes=AUTH_CODE_TTL_MINUTES)
-    pool = await get_pool()
-    async with pool.acquire() as conn:
-        await conn.execute(
-            """
-            INSERT INTO public.external_auth_codes (code, chat_id, account_id, scope, expires_at)
-            VALUES ($1, $2, $3::uuid, $4, $5)
-            """,
-            code, chat_id, account_id, scope, expires_at,
-        )
-    return code
-
-
-async def peek_auth_code_chat_id(code: str) -> Optional[int]:
-    """SELECT (not DELETE) chat_id from unexpired auth code. Used to pre-compute tier."""
-    pool = await get_pool()
-    async with pool.acquire() as conn:
-        row = await conn.fetchrow(
-            "SELECT chat_id FROM public.external_auth_codes WHERE code = $1 AND expires_at > NOW()",
-            code,
-        )
-    return int(row["chat_id"]) if row else None
-
-
-async def exchange_code_and_store_tokens(
-    code: str,
-    access_hash: str,
-    refresh_hash: str,
-    label: str = "Claude Code",
-    computed_tier: str = "T1",
-) -> Optional[dict]:
-    """Atomic: consume bootstrap code + insert token pair in one transaction.
-
-    Returns {token_id, account_id, scope, chat_id} or None if code unknown/expired.
-    """
-    token_id = str(uuid.uuid4())
-    pool = await get_pool()
-    async with pool.acquire() as conn:
-        async with conn.transaction():
-            row = await conn.fetchrow(
-                """
-                DELETE FROM public.external_auth_codes
-                WHERE code = $1 AND expires_at > NOW()
-                RETURNING chat_id, account_id::text, scope
-                """,
-                code,
-            )
-            if row is None:
-                return None
-            await conn.execute(
-                """
-                INSERT INTO public.ory_client_tokens
-                  (id, account_id, access_token_hash, refresh_token_hash,
-                   scope, client_label, computed_tier, chat_id)
-                VALUES ($1, $2::uuid, $3, $4, $5, $6, $7, $8)
-                """,
-                token_id, row["account_id"],
-                access_hash, refresh_hash,
-                row["scope"], label,
-                computed_tier, row["chat_id"],
-            )
-    return {
-        "token_id": token_id,
-        "account_id": row["account_id"],
-        "scope": row["scope"],
-        "chat_id": int(row["chat_id"]),
-    }
 
 
 async def lookup_client_token(access_hash: str) -> Optional[dict]:
@@ -277,12 +203,3 @@ async def revoke_on_behalf_token(token_id: str) -> None:
             "WHERE id = $1::uuid AND client_label = $2 AND revoked_at IS NULL",
             token_id, ON_BEHALF_LABEL,
         )
-
-
-async def cleanup_expired_auth_codes() -> None:
-    """Removes expired one-time codes. Called from scheduler."""
-    pool = await get_pool()
-    async with pool.acquire() as conn:
-        deleted = await conn.execute("DELETE FROM public.external_auth_codes WHERE expires_at < NOW()")
-    if deleted != "DELETE 0":
-        logger.info("external_auth_codes cleanup: %s", deleted)
