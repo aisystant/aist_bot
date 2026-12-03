@@ -2999,18 +2999,79 @@ _TIER_INT_TO_STR = {0: "T1", 1: "T1", 2: "T2", 3: "T3", 4: "T4", 5: "T4"}
 
 
 async def external_auth_exchange_handler(request: web.Request) -> web.Response:
-    """WP-262: issuing external-client tokens is closed; clients sign in via the gateway.
+    """WP-411 Ф2/Ф4: обмен одноразового кода на пару access+refresh токенов.
 
-    POST /internal/auth/exchange -> 410. introspect/refresh keep serving issued tokens.
+    POST /internal/auth/exchange
+    Body JSON: {"code": "<uuid>"}
+    Response: {"access_token": "ict_...", "refresh_token": "irt_...", "scope": "full"}
+    Errors: 400 missing code | 404 code not found/expired | 500 internal
     """
-    logger.info("[ExternalAuth] exchange refused: issuing is closed")
-    return web.json_response(
-        {
-            "error": "external client codes are closed",
-            "hint": "connect through the gateway sign-in, see /connect in the bot",
-        },
-        status=410,
-    )
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"error": "invalid json"}, status=400)
+
+    code = body.get("code", "").strip()
+    if not code:
+        return web.json_response({"error": "code required"}, status=400)
+
+    from db.queries.external_clients import exchange_code_and_store_tokens, peek_auth_code_chat_id
+    from clients.external_auth import generate_access_token, generate_refresh_token
+    from core.tier_detector import detect_ui_tier
+
+    # Peek chat_id to compute tier before consuming the code.
+    chat_id = await peek_auth_code_chat_id(code)
+    if chat_id is None:
+        return web.json_response({"error": "code not found or expired"}, status=404)
+
+    try:
+        tier_int = await detect_ui_tier(chat_id)
+    except Exception:
+        logger.warning("[ExternalAuth] exchange: detect_ui_tier failed for chat_id=%s, defaulting T1", chat_id)
+        tier_int = 1
+    computed_tier = _TIER_INT_TO_STR.get(tier_int, "T1")
+
+    try:
+        at_plain, at_hash = generate_access_token()
+        rt_plain, rt_hash = generate_refresh_token()
+    except RuntimeError as e:
+        logger.error("[ExternalAuth] exchange: EXTERNAL_AUTH_KEY not configured: %s", e)
+        return web.json_response({"error": "server misconfigured"}, status=500)
+
+    try:
+        result = await exchange_code_and_store_tokens(
+            code=code,
+            access_hash=at_hash,
+            refresh_hash=rt_hash,
+            computed_tier=computed_tier,
+        )
+    except Exception:
+        logger.exception("[ExternalAuth] exchange: exchange_code_and_store_tokens failed")
+        return web.json_response({"error": "internal error"}, status=500)
+
+    if result is None:
+        logger.warning("[ExternalAuth] exchange: code not found or expired")
+        return web.json_response({"error": "code not found or expired"}, status=404)
+
+    logger.info("[ExternalAuth] exchange: issued token tier=%s for account %s", computed_tier, result["account_id"])
+
+    # DP.SC.190 Q2: аудит-лог выдачи внешнего пропуска (кто и когда получил доступ).
+    try:
+        from db.queries.events import log_event
+        await log_event(
+            chat_id,
+            "external_client_token_issued",
+            payload={"account_id": result["account_id"], "tier": computed_tier, "scope": result["scope"]},
+            source="bot",
+        )
+    except Exception:
+        logger.warning("[ExternalAuth] exchange: audit log_event failed for chat_id=%s", chat_id)
+
+    return web.json_response({
+        "access_token": at_plain,
+        "refresh_token": rt_plain,
+        "scope": result["scope"],
+    })
 
 
 async def external_auth_introspect_handler(request: web.Request) -> web.Response:
