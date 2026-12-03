@@ -92,9 +92,9 @@ class DetectorAcceptanceTests(unittest.TestCase):
         self.assertEqual(result.returncode, expected, result.stderr)
         return json.loads(result.stdout)
 
-    def age_manifest(self):
+    def age_manifest(self, hours=24 * 8):
         old = (
-            datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=26)
+            datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=hours)
         ).isoformat()
         records = [json.loads(line) for line in self.manifest.read_text().splitlines()]
         for row in records:
@@ -220,6 +220,31 @@ class DetectorAcceptanceTests(unittest.TestCase):
         self.assertEqual(closed["resolution_evidence"]["source_sha"], released)
         self.assertEqual(report["summary"]["pilot_only"]["real_delta_count"], 1)
         self.assertEqual(report["overdue"], [])
+
+    def test_pilot_only_queue_is_not_overdue_before_a_week(self):
+        self.diverge()
+        self.report()
+        self.age_manifest(hours=26)
+        report = self.report(expected=0)
+        self.assertEqual(report["overdue"], [])
+        self.assertEqual(report["release_queue"]["count"], 1)
+        self.assertIsNotNone(report["release_queue"]["oldest_first_seen_at"])
+
+    def test_pilot_only_queue_becomes_overdue_after_a_week(self):
+        self.diverge()
+        self.report()
+        self.age_manifest(hours=24 * 8)
+        report = self.report(expected=3)
+        directions = {row["direction"] for row in report["overdue"]}
+        self.assertEqual(directions, {"pilot_only", "tree_difference"})
+
+    def test_production_only_change_stays_overdue_after_a_day(self):
+        self.commit("hotfix.txt", "hotfix\n", "change only in production")
+        self.report(expected=0)
+        self.age_manifest(hours=26)
+        report = self.report(expected=3)
+        directions = {row["direction"] for row in report["overdue"]}
+        self.assertIn("new_architecture_only", directions)
 
     def test_merge_only_change_cannot_hide_behind_git_cherry(self):
         self.git("checkout", "-b", "side", self.baseline)
