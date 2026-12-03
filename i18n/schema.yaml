@@ -480,10 +480,6 @@ connect:
     ru: "Набери /connect в любой момент, чтобы вернуться к инструкциям."
     en: "Type /connect anytime to return to instructions."
 
-  external_codes_closed:
-    ru: "Коды подключения больше не выдаются. Подключайся обычным входом: выбери своё приложение ниже."
-    en: "Connection codes are no longer issued. Sign in the regular way: pick your app below."
-
   # --- claude.ai ---
   open_claude:
     ru: "Открыть настройки claude.ai"
