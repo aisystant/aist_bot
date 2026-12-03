@@ -139,13 +139,18 @@ class DetectorAcceptanceTests(unittest.TestCase):
         self.git("checkout", "production")
         self.git("cherry-pick", feature)
         self.git("commit", "--amend", "-m", "independent production history")
-        report = self.report()
+        report = self.report(expected=3)
         self.assertNotEqual(
             report["snapshots"]["pilot"]["commit"],
             report["snapshots"]["production"]["commit"],
         )
         self.assertEqual(report["status"], "clean")
         self.assertIsNone(report["oldest_deadline_at"])
+        # A copy keeps the trees equal but breaks the rule "prod is an ancestor of pilot".
+        self.assertFalse(report["production_is_ancestor_of_pilot"])
+        self.assertEqual(
+            [row["delta_id"] for row in report["overdue"]], ["production_not_ancestor"]
+        )
         self.assertGreater(len(report["records"]), 0)
         for row in report["records"]:
             self.assertEqual(row["status"], "resolved")
@@ -238,10 +243,8 @@ class DetectorAcceptanceTests(unittest.TestCase):
         directions = {row["direction"] for row in report["overdue"]}
         self.assertEqual(directions, {"pilot_only", "tree_difference"})
 
-    def test_production_only_change_stays_overdue_after_a_day(self):
+    def test_production_only_change_is_overdue_immediately(self):
         self.commit("hotfix.txt", "hotfix\n", "change only in production")
-        self.report(expected=0)
-        self.age_manifest(hours=26)
         report = self.report(expected=3)
         directions = {row["direction"] for row in report["overdue"]}
         self.assertIn("new_architecture_only", directions)
@@ -261,7 +264,7 @@ class DetectorAcceptanceTests(unittest.TestCase):
                 for line in self.git("cherry", "production", "pilot").splitlines()
             )
         )
-        report = self.report()
+        report = self.report(expected=3)
         self.assertEqual(report["status"], "drift")
         self.assertEqual(report["summary"]["tree_difference"]["real_delta_count"], 1)
         self.assertTrue(
@@ -282,7 +285,7 @@ class DetectorAcceptanceTests(unittest.TestCase):
                 for line in self.git("cherry", "production", "pilot").splitlines()
             )
         )
-        report = self.report()
+        report = self.report(expected=3)
         self.assertEqual(report["status"], "drift")
         self.assertEqual(report["summary"]["tree_difference"]["real_delta_count"], 1)
 
@@ -323,13 +326,14 @@ class DetectorAcceptanceTests(unittest.TestCase):
         self.assertTrue(all(row["status"] == "unmatched" for row in report["records"]))
 
     def test_proven_tree_convergence_allows_new_drift_window(self):
-        feature = self.diverge()
+        self.diverge()
         self.report()
         old = self.age_manifest()
         self.git("checkout", "production")
-        self.git("cherry-pick", feature)
+        self.git("merge", "--ff-only", "pilot")
         self.report()
-        self.git("revert", "--no-edit", "HEAD")
+        self.git("checkout", "pilot")
+        self.commit("next.txt", "next\n", "next change waiting in pilot")
         report = self.report()
         self.assertEqual(report["overdue"], [])
         self.assertTrue(
@@ -398,6 +402,41 @@ class DetectorAcceptanceTests(unittest.TestCase):
         self.assertTrue(marker.exists())
         self.assertIn("--source\nrelease-drift-detector\n--\n", marker.read_text())
 
+    def test_overdue_alert_names_the_oldest_changes(self):
+        self.diverge()
+        self.report()
+        self.age_manifest()
+        environment, marker = self.fake_transport(0)
+        self.report("--alert", expected=3, environment=environment)
+        text = marker.read_text()
+        self.assertIn("- feature", text)
+        self.assertIn("очередь на выпуск", text)
+
+    def test_errors_only_mode_never_sends_overdue_drift(self):
+        self.diverge()
+        self.report()
+        self.age_manifest()
+        environment, marker = self.fake_transport(0)
+        report = self.report("--alert-errors-only", expected=3, environment=environment)
+        self.assertEqual(report["alert_delivery"], "not_requested")
+        self.assertFalse(marker.exists())
+
+    def test_error_alert_names_cause_and_last_check_and_is_sent_once_a_day(self):
+        self.diverge()
+        self.report()
+        with self.manifest.open("a") as target:
+            target.write('{"delta_id":')
+        environment, marker = self.fake_transport(0)
+        result = self.run_detector("--alert-errors-only", environment=environment)
+        self.assertEqual(result.returncode, 1)
+        text = marker.read_text()
+        self.assertIn("Invalid manifest record", text)
+        self.assertIn("Последняя успешная проверка: 20", text)
+        marker.unlink()
+        again = self.run_detector("--alert-errors-only", environment=environment)
+        self.assertEqual(again.returncode, 1)
+        self.assertFalse(marker.exists())
+
     def test_blocked_test_transport_is_not_claimed_as_delivered(self):
         self.diverge()
         self.report()
@@ -449,7 +488,7 @@ class DetectorAcceptanceTests(unittest.TestCase):
         self.assertTrue(marker.exists())
 
     def test_alert_state_is_cleared_once_overdue_resolves(self):
-        feature = self.diverge()
+        self.diverge()
         self.report()
         self.age_manifest()
         environment, marker = self.fake_transport(0)
@@ -457,7 +496,7 @@ class DetectorAcceptanceTests(unittest.TestCase):
         state_path = self.manifest.parent / "release-drift-alert-state.json"
         self.assertTrue(state_path.exists())
         self.git("checkout", "production")
-        self.git("cherry-pick", feature)
+        self.git("merge", "--ff-only", "pilot")
         self.report("--alert", environment=environment)
         self.assertFalse(state_path.exists())
 
