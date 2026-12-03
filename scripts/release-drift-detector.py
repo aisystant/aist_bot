@@ -78,6 +78,26 @@ class Git:
             rows.append((sign, sha, subject[0] if subject else ""))
         return rows
 
+    def is_ancestor(self, sha: str, tip: str) -> bool:
+        """True only when `sha` exists and is reachable from `tip`.
+
+        A missing object or any other git failure is "unproven", never "delivered".
+        """
+        try:
+            result = subprocess.run(
+                [
+                    "git", "-C", str(self.repo), "merge-base", "--is-ancestor",
+                    "--end-of-options", sha, tip,
+                ],
+                capture_output=True,
+                timeout=self.timeout,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise DetectorError(
+                f"git merge-base timed out after {self.timeout:g}s"
+            ) from exc
+        return result.returncode == 0
+
     def patch_id(self, sha: str) -> str:
         patch = self.run("show", "--pretty=format:", "--no-ext-diff", "--binary", sha)
         result = self.run("patch-id", "--stable", input_text=patch).split()
@@ -95,9 +115,18 @@ def timestamp(value: str) -> datetime.datetime:
 
 def has_resolution_evidence(record: dict) -> bool:
     evidence = record.get("resolution_evidence", {})
+    if not isinstance(evidence, dict):
+        return False
+    if evidence.get("kind") == "reachable_from_counterpart":
+        # The change itself is part of the other branch's history.
+        return (
+            bool(evidence.get("source_sha"))
+            and evidence.get("source_sha") == record.get("source_sha")
+            and isinstance(evidence.get("counterpart_commit"), str)
+            and bool(evidence.get("counterpart_commit"))
+        )
     return (
-        isinstance(evidence, dict)
-        and evidence.get("kind") == "tree_equal"
+        evidence.get("kind") == "tree_equal"
         and isinstance(evidence.get("pilot_tree"), str)
         and bool(evidence.get("pilot_tree"))
         and evidence.get("pilot_tree") == evidence.get("production_tree")
@@ -414,15 +443,36 @@ def inspect(
             tree_record["snapshots"] = snapshots
             records.append(tree_record)
             active_ids = {record["delta_id"] for record in records}
-            records.extend(
-                {
-                    **prior,
-                    "last_rechecked_at": now,
-                    "observation": "not_observed_resolution_unproven",
-                }
-                for key, prior in known.items()
-                if key not in active_ids and prior["status"] == "unmatched"
-            )
+            # An open change that no longer appears as a difference is closed
+            # only on proof: its own commit is reachable from the other branch
+            # (released, or merged back). A vanished or rewritten commit stays open.
+            counterpart_tip = {"pilot_only": production, "new_architecture_only": pilot}
+            for key, prior in known.items():
+                if key in active_ids or prior["status"] != "unmatched":
+                    continue
+                tip = counterpart_tip.get(prior["direction"])
+                if tip and prior["source_sha"] and git.is_ancestor(prior["source_sha"], tip):
+                    records.append(
+                        {
+                            **prior,
+                            "status": "resolved",
+                            "last_rechecked_at": now,
+                            "equivalence_level": "reachable",
+                            "resolution_evidence": {
+                                "kind": "reachable_from_counterpart",
+                                "source_sha": prior["source_sha"],
+                                "counterpart_commit": tip,
+                            },
+                        }
+                    )
+                else:
+                    records.append(
+                        {
+                            **prior,
+                            "last_rechecked_at": now,
+                            "observation": "not_observed_resolution_unproven",
+                        }
+                    )
         append_manifest(manifest, records)
 
     overdue = [

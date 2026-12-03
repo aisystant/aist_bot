@@ -201,6 +201,26 @@ class DetectorAcceptanceTests(unittest.TestCase):
         self.assertEqual(retained["status"], "unmatched")
         self.assertEqual(retained["observation"], "not_observed_resolution_unproven")
 
+    def test_released_change_closes_even_while_other_drift_remains(self):
+        released = self.diverge()
+        first = self.report()
+        original = next(
+            row for row in first["records"] if row["direction"] == "pilot_only"
+        )
+        self.git("checkout", "production")
+        self.git("merge", "--ff-only", "pilot")
+        self.git("checkout", "pilot")
+        self.commit("later.txt", "later\n", "later pilot-only change")
+        report = self.report(expected=0)
+        closed = next(
+            row for row in report["records"] if row["delta_id"] == original["delta_id"]
+        )
+        self.assertEqual(closed["status"], "resolved")
+        self.assertTrue(detector.has_resolution_evidence(closed))
+        self.assertEqual(closed["resolution_evidence"]["source_sha"], released)
+        self.assertEqual(report["summary"]["pilot_only"]["real_delta_count"], 1)
+        self.assertEqual(report["overdue"], [])
+
     def test_merge_only_change_cannot_hide_behind_git_cherry(self):
         self.git("checkout", "-b", "side", self.baseline)
         side = self.commit("side.txt", "side\n", "side change")
