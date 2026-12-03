@@ -2130,68 +2130,121 @@ async def internal_notify_handler(request: web.Request) -> web.Response:
         return web.Response(text=json.dumps({"ok": False, "error": str(e)}), content_type="application/json", status=500)
 
 
-def _make_app_setup_state(chat_id: int) -> str:
-    """Подписанный state-token для GitHub App install flow.
+def _make_app_setup_state(chat_id: int) -> Optional[str]:
+    """Signed `state` for the GitHub install page (clients.github_app, install-state context).
 
-    Формат: <chat_id>.<timestamp>.<hmac>
-    Подпись: HMAC-SHA256 с GITHUB_APP_WEBHOOK_SECRET (или INTERNAL_NOTIFY_SECRET fallback).
-    TTL проверки: 2 часа в _verify_app_setup_state (расширено с 30 мин по UX feedback —
-    пилот может оставить GitHub-вкладку открытой и вернуться позже).
+    None when no signing secret is configured: the flow is refused, never run unsigned.
     """
-    import hashlib
-    import hmac as _hmac
-    import time as _time
-    secret = (os.getenv("GITHUB_APP_WEBHOOK_SECRET")
-              or os.getenv("INTERNAL_NOTIFY_SECRET") or "")
-    if not secret:
-        # fail-safe: state без подписи (только для dev)
-        return f"{chat_id}.{int(_time.time())}.dev"
-    ts = int(_time.time())
-    msg = f"{chat_id}.{ts}".encode()
-    sig = _hmac.new(secret.encode(), msg, hashlib.sha256).hexdigest()[:32]
-    return f"{chat_id}.{ts}.{sig}"
+    from clients.github_app import INSTALL_STATE_CONTEXT, sign_chat_token
+    return sign_chat_token(chat_id, INSTALL_STATE_CONTEXT)
 
 
-def _verify_app_setup_state(state: str, max_age_seconds: int = 7200) -> Optional[int]:
-    """Проверить state-token, вернуть chat_id или None при невалидности."""
-    import hashlib
-    import hmac as _hmac
-    import time as _time
-    try:
-        chat_id_str, ts_str, sig = state.split(".", 2)
-        chat_id = int(chat_id_str)
-        ts = int(ts_str)
-    except (ValueError, AttributeError):
-        return None
-    if _time.time() - ts > max_age_seconds:
-        return None
-    secret = (os.getenv("GITHUB_APP_WEBHOOK_SECRET")
-              or os.getenv("INTERNAL_NOTIFY_SECRET") or "")
-    if not secret:
-        return chat_id if sig == "dev" else None
-    expected = _hmac.new(secret.encode(), f"{chat_id}.{ts}".encode(), hashlib.sha256).hexdigest()[:32]
-    if not _hmac.compare_digest(sig, expected):
-        return None
-    return chat_id
+def _verify_app_setup_state(state: str) -> Optional[int]:
+    """Chat id a valid, unexpired install `state` was signed for, else None."""
+    from clients.github_app import (
+        INSTALL_STATE_CONTEXT, INSTALL_STATE_MAX_AGE_SECONDS, verify_chat_token,
+    )
+    return verify_chat_token(state, INSTALL_STATE_CONTEXT, INSTALL_STATE_MAX_AGE_SECONDS)
+
+
+_SETUP_LINK_REJECTED_HTML = """<!DOCTYPE html>
+<html><head><title>Ссылка устарела</title><meta charset="utf-8"></head>
+<body style="font-family: sans-serif; max-width: 600px; margin: 50px auto;">
+<h1>Ссылка устарела</h1>
+<p>Эта ссылка на подключение больше не работает.</p>
+<p>Вернитесь в бот и нажмите кнопку подключения ещё раз (команда /connect_guide или /github) - бот пришлёт новую ссылку.</p>
+</body></html>"""
+
+
+_INSTALLATION_BOUND_ELSEWHERE_HTML = """<!DOCTYPE html>
+<html><head><title>Установка уже привязана</title><meta charset="utf-8"></head>
+<body style="font-family: sans-serif; max-width: 600px; margin: 50px auto;">
+<h1>Эта установка уже привязана к другому аккаунту</h1>
+<p>Бот не меняет владельца установки GitHub App. Если это ваша установка и вы сменили аккаунт Telegram, напишите администратору.</p>
+</body></html>"""
+
+
+INSTALL_CLOCK_SKEW_SECONDS = 120
+_INSTALL_MAX_ATTEMPTS = 10
+_INSTALL_ATTEMPT_WINDOW_SEC = 600.0
+
+
+def _make_install_attempt_limiter():
+    from core.attempt_limiter import FailureLimiter
+
+    return FailureLimiter(_INSTALL_MAX_ATTEMPTS, _INSTALL_ATTEMPT_WINDOW_SEC)
+
+
+# WP-262 F3b: callback/confirm attempts are counted per chat when the request carries a
+# valid signed state/token (guessing installation ids with one's own state is capped), and
+# per client address only when it does not - so unsigned junk, even from a shared proxy
+# address, never locks out people who arrive with a valid link.
+_install_attempts = _make_install_attempt_limiter()
+
+_INSTALL_TOO_MANY_HTML = """<!DOCTYPE html>
+<html><head><title>Слишком много попыток</title><meta charset="utf-8"></head>
+<body style="font-family: sans-serif; max-width: 600px; margin: 50px auto;">
+<h1>Слишком много попыток подключения</h1>
+<p>Подождите 10 минут и начните заново по кнопке из бота (/connect_guide).</p>
+</body></html>"""
+
+_INSTALL_ACCOUNT_UNKNOWN_HTML = """<!DOCTYPE html>
+<html><head><title>Не удалось показать аккаунт</title><meta charset="utf-8"></head>
+<body style="font-family: sans-serif; max-width: 600px; margin: 50px auto;">
+<h1>Не удалось показать, к какому аккаунту Telegram привяжется установка</h1>
+<p>Без этого бот подключение не подтверждает. Попробуйте ещё раз через пару минут по кнопке из бота.</p>
+</body></html>"""
+
+
+def _install_attempt_blocked(request: web.Request, chat_id: Optional[int]) -> bool:
+    """True if over the limit; otherwise record this attempt. Refused attempts are not
+    recorded, so the window ends 10 minutes after the last allowed attempt."""
+    key = f"chat:{chat_id}" if chat_id is not None else f"addr:{_client_address(request)}"
+    if _install_attempts.blocked(key):
+        return True
+    _install_attempts.record(key)
+    return False
+
+_INSTALLATION_UNVERIFIED_HTML = """<!DOCTYPE html>
+<html><head><title>Установка не проверена</title><meta charset="utf-8"></head>
+<body style="font-family: sans-serif; max-width: 600px; margin: 50px auto;">
+<h1>Не удалось проверить установку</h1>
+<p>GitHub не ответил, когда создана эта установка. Попробуйте ещё раз через пару минут по кнопке из бота.</p>
+</body></html>"""
+
+_INSTALLATION_OLDER_THAN_FLOW_HTML = """<!DOCTYPE html>
+<html><head><title>Установка создана раньше</title><meta charset="utf-8"></head>
+<body style="font-family: sans-serif; max-width: 600px; margin: 50px auto;">
+<h1>Эта установка создана раньше, чем вы начали подключение</h1>
+<p>Бот привязывает только установку, сделанную по свежей ссылке. Удалите приложение в настройках GitHub
+(Settings → Applications → Installed GitHub Apps) и установите его заново по кнопке из бота (/connect_guide).</p>
+</body></html>"""
 
 
 async def github_app_setup_handler(request: web.Request) -> web.Response:
-    """GET /auth/github_app/setup?telegram_user_id=X
+    """GET /auth/github_app/setup?link=<signed token>
 
-    Стартует install flow: подписывает state с chat_id, редиректит на GitHub
-    App install URL. После установки GitHub отправит ответ в callback.
+    Starts the install flow for the chat the bot signed the link for
+    (clients.github_app.setup_link), then redirects to the GitHub install page
+    with a signed `state`. A bare telegram_user_id is not accepted any more:
+    it let anyone bind their own installation to another person (WP-262 F3b).
 
-    Требует env-vars:
-    - GITHUB_APP_SLUG (например, "aisystant-personal-guide")
+    Requires GITHUB_APP_SLUG and a signing secret
+    (GITHUB_APP_WEBHOOK_SECRET or INTERNAL_NOTIFY_SECRET).
     """
-    chat_id_param = request.query.get("telegram_user_id", "").strip()
-    if not chat_id_param or not chat_id_param.isdigit():
-        return web.Response(
-            text="Missing or invalid telegram_user_id", status=400,
+    from clients.github_app import (
+        SETUP_LINK_CONTEXT, SETUP_LINK_MAX_AGE_SECONDS,
+        app_identity_status, is_app_enabled, verify_chat_token,
+    )
+    link = request.query.get("link", "").strip()
+    chat_id = verify_chat_token(link, SETUP_LINK_CONTEXT, SETUP_LINK_MAX_AGE_SECONDS) if link else None
+    if chat_id is None:
+        logger.warning(
+            "[GitHubApp] gate=setup_link_rejected has_link=%s legacy_telegram_user_id=%s",
+            bool(link), "telegram_user_id" in request.query,
         )
-    chat_id = int(chat_id_param)
+        return web.Response(text=_SETUP_LINK_REJECTED_HTML, content_type="text/html", status=400)
 
-    from clients.github_app import is_app_enabled, app_identity_status
     if not is_app_enabled():
         return web.Response(
             text="GitHub App ещё не включён платформой (GITHUB_APP_ENABLED)",
@@ -2234,6 +2287,12 @@ async def github_app_callback_handler(request: web.Request) -> web.Response:
         )
     installation_id = int(installation_id_str)
     chat_id = _verify_app_setup_state(state) if state else None
+    if _install_attempt_blocked(request, chat_id):
+        logger.warning(
+            "[GitHubApp] gate=callback_blocked installation_id=%d chat_id=%s reason=too_many_attempts",
+            installation_id, chat_id,
+        )
+        return web.Response(text=_INSTALL_TOO_MANY_HTML, content_type="text/html", status=429)
 
     # Graceful fallback: state протух или невалиден, но installation_id есть в БД —
     # значит установка уже была успешно сохранена ранее. Показать success вместо ошибки.
@@ -2292,6 +2351,150 @@ async def github_app_callback_handler(request: web.Request) -> web.Response:
             content_type="text/html", status=503,
         )
 
+    from db.queries.github_app import find_user_by_installation_id
+    existing_for_installation = await find_user_by_installation_id(installation_id)
+    refusal = _refuse_if_bound_elsewhere(existing_for_installation, installation_id, chat_id)
+    if refusal is not None:
+        return refusal
+    if (existing_for_installation or {}).get("chat_id") == chat_id:
+        # Already this person's installation (e.g. GitHub "Configure" added a repo): nothing to confirm.
+        return await _bind_installation(chat_id, installation_id, existing_for_installation)
+
+    # WP-262 F3b: an installation bound to nobody. Two more checks before it is bound:
+    # 1) it was created after this flow started - old orphans (left by "Ory login
+    #    required") cannot be claimed by guessing installation ids;
+    # 2) the person in the browser confirms the Telegram account it will be bound to -
+    #    someone who installed through another person's forwarded link sees whose it is.
+    from clients.github_app import chat_token_issued_at, get_installation_facts
+    facts = await get_installation_facts(installation_id)
+    started_at = chat_token_issued_at(state)
+    if facts is None or started_at is None:
+        logger.warning(
+            "[GitHubApp] gate=callback_blocked installation_id=%d chat_id=%d reason=installation_facts_unknown",
+            installation_id, chat_id,
+        )
+        return web.Response(text=_INSTALLATION_UNVERIFIED_HTML, content_type="text/html", status=503)
+    if facts.created_at < started_at - INSTALL_CLOCK_SKEW_SECONDS:
+        logger.warning(
+            "[GitHubApp] gate=callback_blocked installation_id=%d chat_id=%d reason=installation_older_than_flow",
+            installation_id, chat_id,
+        )
+        return web.Response(text=_INSTALLATION_OLDER_THAN_FLOW_HTML, content_type="text/html", status=409)
+
+    chat = await _telegram_account(chat_id)
+    if chat is None:
+        return web.Response(text=_INSTALL_ACCOUNT_UNKNOWN_HTML, content_type="text/html", status=503)
+    logger.info(
+        "[GitHubApp] confirm_requested installation_id=%d chat_id=%d", installation_id, chat_id,
+    )
+    return web.Response(
+        text=_install_confirm_page(chat, installation_id, facts.account_login),
+        content_type="text/html",
+    )
+
+
+async def github_app_confirm_handler(request: web.Request) -> web.Response:
+    """POST /auth/github_app/confirm (form: installation_id, token)
+
+    The person pressed "Bind" on the confirmation page. The token is signed for
+    exactly this chat and installation (WP-262 F3b) and lives 30 minutes.
+    """
+    from clients.github_app import INSTALL_CONFIRM_MAX_AGE_SECONDS, verify_chat_token
+    form = await request.post()
+    installation_id_str = str(form.get("installation_id", "")).strip()
+    token = str(form.get("token", "")).strip()
+    if not (installation_id_str.isascii() and installation_id_str.isdigit()):
+        return web.Response(text=_SETUP_LINK_REJECTED_HTML, content_type="text/html", status=400)
+    installation_id = int(installation_id_str)
+    chat_id = verify_chat_token(token, _install_confirm_context(installation_id), INSTALL_CONFIRM_MAX_AGE_SECONDS)
+    if _install_attempt_blocked(request, chat_id):
+        logger.warning("[GitHubApp] gate=confirm_rejected installation_id=%d reason=too_many_attempts", installation_id)
+        return web.Response(text=_INSTALL_TOO_MANY_HTML, content_type="text/html", status=429)
+    if chat_id is None:
+        logger.warning("[GitHubApp] gate=confirm_rejected installation_id=%d", installation_id)
+        return web.Response(text=_SETUP_LINK_REJECTED_HTML, content_type="text/html", status=400)
+    from clients.github_app import verify_installation_belongs_to_app
+    if not await verify_installation_belongs_to_app(installation_id):
+        logger.warning(
+            "[GitHubApp] gate=confirm_rejected installation_id=%d chat_id=%d reason=ownership_check_failed",
+            installation_id, chat_id,
+        )
+        return web.Response(text=_INSTALLATION_UNVERIFIED_HTML, content_type="text/html", status=503)
+
+    from db.queries.github_app import find_user_by_installation_id
+    existing_for_installation = await find_user_by_installation_id(installation_id)
+    refusal = _refuse_if_bound_elsewhere(existing_for_installation, installation_id, chat_id)
+    if refusal is not None:
+        return refusal
+    logger.info("[GitHubApp] confirmed installation_id=%d chat_id=%d", installation_id, chat_id)
+    return await _bind_installation(chat_id, installation_id, existing_for_installation)
+
+
+def _refuse_if_bound_elsewhere(existing: Optional[dict], installation_id: int, chat_id: int) -> Optional[web.Response]:
+    """A valid state proves who started the flow, not who owns installation_id
+    (sequential, enumerable): never move an installation bound to another person."""
+    bound_chat_id = (existing or {}).get("chat_id")
+    if bound_chat_id is None or bound_chat_id == chat_id:
+        return None
+    logger.warning(
+        "[GitHubApp] gate=callback_blocked installation_id=%d chat_id=%d reason=bound_to_other_chat",
+        installation_id, chat_id,
+    )
+    return web.Response(text=_INSTALLATION_BOUND_ELSEWHERE_HTML, content_type="text/html", status=409)
+
+
+def _install_confirm_context(installation_id: int) -> str:
+    return f"install-confirm.{installation_id}."
+
+
+async def _telegram_account(chat_id: int):
+    """The Telegram chat the installation would be bound to, or None if it cannot be shown."""
+    if _bot_instance is None:
+        return None
+    try:
+        return await _bot_instance.get_chat(chat_id)
+    except Exception as e:
+        logger.warning("[GitHubApp] confirm page: get_chat failed chat_id=%d: %s", chat_id, e)
+        return None
+
+
+def _install_confirm_page(chat, installation_id: int, github_login: str) -> str:
+    """Username, display name and Telegram number shown as separate fields, so a display
+    name made to look like someone else's username does not pass for it."""
+    import html
+    from clients.github_app import sign_chat_token
+    token = sign_chat_token(chat.id, _install_confirm_context(installation_id))
+    name = " ".join(part for part in (chat.first_name, chat.last_name) if part)
+    rows = [
+        ("Ник в Telegram", f"@{chat.username}" if chat.username else "нет"),
+        ("Имя в Telegram", name or "не указано"),
+        ("Номер аккаунта Telegram", str(chat.id)),
+    ]
+    if github_login:
+        rows.append(("Аккаунт GitHub с установкой", github_login))
+    table = "\n".join(
+        f"<tr><td>{html.escape(label)}</td><td><b>{html.escape(value)}</b></td></tr>" for label, value in rows
+    )
+    return f"""<!DOCTYPE html>
+<html><head><title>Подтвердите подключение</title><meta charset="utf-8"></head>
+<body style="font-family: sans-serif; max-width: 600px; margin: 50px auto;">
+<h1>Подтвердите подключение</h1>
+<p>Установка приложения будет привязана к этому аккаунту Telegram, и бот сможет писать в выбранный репозиторий от его имени:</p>
+<table cellpadding="6">
+{table}
+</table>
+<form method="post" action="/auth/github_app/confirm">
+<input type="hidden" name="installation_id" value="{installation_id}">
+<input type="hidden" name="token" value="{html.escape(token or '')}">
+<button type="submit" style="font-size: 1.1em; padding: 10px 20px;">Да, это мой аккаунт - привязать</button>
+</form>
+<p style="margin-top: 24px;"><b>Если это не ваш аккаунт Telegram</b> - ничего не нажимайте: вас, вероятно, попросили установить приложение по чужой ссылке.
+Удалите приложение в настройках GitHub (Settings → Applications) и подключайтесь только по кнопке из своего чата с ботом.</p>
+</body></html>"""
+
+
+async def _bind_installation(chat_id: int, installation_id: int, existing_for_installation: Optional[dict]) -> web.Response:
+    """Bind a checked installation to the chat: pick the repo, keep it private, save, notify."""
     # Получить репо через App API (нужны installation_token + list repos)
     from clients import github_app as gha
     repos = await gha.get_installation_repos(installation_id)
@@ -2303,8 +2506,6 @@ async def github_app_callback_handler(request: web.Request) -> web.Response:
     # руководство, WP-301), нельзя молча сменить guide-репо на первый
     # попавшийся из selection. repos[0] используется только при первой
     # привязке или если прежний репозиторий выпал из selection.
-    from db.queries.github_app import find_user_by_installation_id
-    existing_for_installation = await find_user_by_installation_id(installation_id)
     current_repo = (existing_for_installation or {}).get("app_repo_full_name")
     repo_by_name = {r.get("full_name", ""): r for r in repos}
 
@@ -2350,6 +2551,8 @@ async def github_app_callback_handler(request: web.Request) -> web.Response:
     from db.queries.github_app import save_app_installation
     ok, status = await save_app_installation(chat_id, installation_id, repo_full_name, github_username)
     if not ok:
+        if status == "bound_to_other_chat":
+            return web.Response(text=_INSTALLATION_BOUND_ELSEWHERE_HTML, content_type="text/html", status=409)
         if status == "ory_login_required":
             return web.Response(
                 text="""<!DOCTYPE html>
@@ -2360,8 +2563,9 @@ async def github_app_callback_handler(request: web.Request) -> web.Response:
 нужно завершить onboarding в боте.</p>
 <p>1. Открой бот в Telegram</p>
 <p>2. Нажми /start (если не делал) или /github</p>
-<p>3. Вернись и нажми /connect_guide ещё раз</p>
-<p><small>Installation ID: {installation_id} — сохранится при повторной попытке.</small></p>
+<p>3. Удали приложение в настройках GitHub (Settings → Applications → Installed GitHub Apps)</p>
+<p>4. Нажми /connect_guide в боте ещё раз и установи приложение заново по новой кнопке</p>
+<p><small>Installation ID: {installation_id}. Бот привязывает только установку, сделанную по свежей ссылке.</small></p>
 </body></html>""".replace("{installation_id}", str(installation_id)),
                 content_type="text/html", status=409,
             )
@@ -3017,6 +3221,7 @@ def create_oauth_app(dp=None, bot=None) -> web.Application:
     app.router.add_post("/webhook/github/workbook", github_workbook_webhook_handler)
     app.router.add_get("/auth/github_app/setup", github_app_setup_handler)  # WP-301 Ф7
     app.router.add_get("/auth/github_app/callback", github_app_callback_handler)  # WP-301 Ф7
+    app.router.add_post("/auth/github_app/confirm", github_app_confirm_handler)  # WP-262 F3b
     app.router.add_post("/internal/notify", internal_notify_handler)  # WP-5 Ф12
     app.router.add_get("/internal/onboarding-facts", onboarding_facts_handler)  # WP-406 Ф33 §4
     app.router.add_post("/internal/remind", internal_remind_handler)  # WP-320 Ф2 DP.SC.134

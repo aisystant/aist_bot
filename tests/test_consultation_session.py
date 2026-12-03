@@ -650,6 +650,39 @@ async def test_refine_quotes_long_previous_answer_head_and_tail():
 
 
 # =============================================================================
+# «Мои РП» идёт к реестру, а не в заготовку FAQ
+# =============================================================================
+
+@pytest.mark.asyncio
+async def test_my_wps_question_reaches_the_model_instead_of_a_canned_faq_reply():
+    state = make_state()
+    db = FakeContextDb(2014, live_session(active_free_role="navigator"))
+    faq = MagicMock(return_value="Используй /rp для списка рабочих продуктов")
+
+    with machine_over(state, db), model_call_patched(state, "список из реестра") as model, \
+         patch("states.common.consultation.match_faq", new=faq), \
+         patch("states.common.consultation.save_qa", new=AsyncMock(return_value=5)):
+        await state.enter(db.user(), context={"question": "Мои РП"})
+
+    faq.assert_not_called()
+    model.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_my_wps_question_keeps_the_marathon_lookup():
+    state = make_state()
+    db = FakeContextDb(2015, live_session(active_free_role="navigator"))
+    lookup = MagicMock(return_value=None)
+
+    with machine_over(state, db), model_call_patched(state, "ответ"), \
+         patch("states.common.consultation.structured_lookup", new=lookup), \
+         patch("states.common.consultation.save_qa", new=AsyncMock(return_value=5)):
+        await state.enter(db.user(), context={"question": "мои задачи по марафону на день 3"})
+
+    lookup.assert_called_once()
+
+
+# =============================================================================
 # Короткие реплики в живом диалоге («да», «ок») продолжают его, а не считаются случайным вводом
 # =============================================================================
 

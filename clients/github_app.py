@@ -60,6 +60,88 @@ def app_identity_status() -> Optional[bool]:
     return _app_identity_verified
 
 
+# --- Signed chat tokens for the install flow (WP-262 F3b, Stage 0) ---------
+#
+# The install flow binds a GitHub App installation to a Telegram chat. Only the
+# bot may name that chat: the link it hands out in the person's own chat and
+# the `state` GitHub returns to the callback are both HMAC-signed. Before this,
+# /auth/github_app/setup took a bare telegram_user_id from the URL, so anyone
+# who knew a person's Telegram id could bind their own installation to that
+# person and receive the person's notes in their repository.
+#
+# Two contexts share one secret but sign different messages, so a token of one
+# kind is never accepted as the other. The install state keeps its historical
+# message "<chat_id>.<ts>" so states issued before a release still verify.
+SETUP_LINK_CONTEXT = "setup-link."
+INSTALL_STATE_CONTEXT = ""
+SETUP_LINK_MAX_AGE_SECONDS = 24 * 3600
+INSTALL_STATE_MAX_AGE_SECONDS = 2 * 3600
+INSTALL_CONFIRM_MAX_AGE_SECONDS = 30 * 60
+
+
+def _chat_token_secret() -> Optional[str]:
+    return (os.getenv("GITHUB_APP_WEBHOOK_SECRET")
+            or os.getenv("INTERNAL_NOTIFY_SECRET") or None)
+
+
+def _chat_token_signature(secret: str, context: str, chat_id: int, ts: int) -> str:
+    import hashlib
+    import hmac
+    message = f"{context}{chat_id}.{ts}".encode()
+    return hmac.new(secret.encode(), message, hashlib.sha256).hexdigest()[:32]
+
+
+def sign_chat_token(chat_id: int, context: str, now: Optional[float] = None) -> Optional[str]:
+    """Return "<chat_id>.<ts>.<hmac>", or None when no signing secret is configured.
+
+    No secret means no token: the flow is refused rather than run unsigned.
+    """
+    secret = _chat_token_secret()
+    if not secret:
+        return None
+    ts = int(time.time() if now is None else now)
+    return f"{chat_id}.{ts}.{_chat_token_signature(secret, context, chat_id, ts)}"
+
+
+def verify_chat_token(
+    token: str, context: str, max_age_seconds: int, now: Optional[float] = None,
+) -> Optional[int]:
+    """Return the chat id a valid, unexpired token was signed for, else None."""
+    import hmac
+    secret = _chat_token_secret()
+    if not secret:
+        return None
+    try:
+        chat_id_str, ts_str, signature = token.split(".", 2)
+    except (ValueError, AttributeError):
+        return None
+    if not (chat_id_str.isascii() and chat_id_str.isdigit() and ts_str.isascii() and ts_str.isdigit()):
+        return None
+    chat_id, ts = int(chat_id_str), int(ts_str)
+    if (time.time() if now is None else now) - ts > max_age_seconds:
+        return None
+    expected = _chat_token_signature(secret, context, chat_id, ts)
+    return chat_id if hmac.compare_digest(signature.encode(), expected.encode()) else None
+
+
+def chat_token_issued_at(token: str) -> Optional[int]:
+    """Issue time of a token; call only after verify_chat_token accepted it."""
+    parts = token.split(".", 2)
+    return int(parts[1]) if len(parts) == 3 and parts[1].isascii() and parts[1].isdigit() else None
+
+
+def setup_link(base_url: str, chat_id: int) -> Optional[str]:
+    """Install link for this chat only, or None when the flow cannot be signed."""
+    token = sign_chat_token(chat_id, SETUP_LINK_CONTEXT)
+    if token is None:
+        logger.error(
+            "[GitHubApp] gate=setup_link_unsigned reason=no_signing_secret "
+            "(GITHUB_APP_WEBHOOK_SECRET / INTERNAL_NOTIFY_SECRET)"
+        )
+        return None
+    return f"{base_url}/auth/github_app/setup?link={token}"
+
+
 def _forbidden_app_ids() -> set[str]:
     raw = os.getenv("GITHUB_APP_FORBIDDEN_IDS", _FORBIDDEN_APP_IDS_DEFAULT)
     return {x.strip() for x in raw.split(",") if x.strip()}
@@ -163,6 +245,40 @@ async def verify_installation_belongs_to_app(installation_id: int, timeout: int 
     таймаут, не-200, mismatch) → False — вызывающий код обязан отказать в
     сохранении установки, не считать отсутствие ответа успехом.
     """
+    return await _get_own_installation(installation_id, timeout) is not None
+
+
+@dataclass(frozen=True)
+class InstallationFacts:
+    created_at: float  # unix seconds
+    account_login: str
+
+
+async def get_installation_facts(installation_id: int, timeout: int = 5) -> Optional[InstallationFacts]:
+    """When and on which GitHub account our App's installation was created; None if unknown.
+
+    WP-262 F3b: an installation bound to nobody may only be claimed by a flow
+    started before it was created, so old orphans cannot be claimed by guessing ids.
+    """
+    from datetime import datetime
+
+    data = await _get_own_installation(installation_id, timeout)
+    if data is None:
+        return None
+    try:
+        created = datetime.fromisoformat(str(data["created_at"]).replace("Z", "+00:00"))
+    except (KeyError, ValueError) as e:
+        logger.warning(
+            "[GitHubApp] gate=installation_facts_unknown installation_id=%d reason=%s",
+            installation_id, e,
+        )
+        return None
+    login = str((data.get("account") or {}).get("login") or "")
+    return InstallationFacts(created_at=created.timestamp(), account_login=login)
+
+
+async def _get_own_installation(installation_id: int, timeout: int = 5) -> Optional[dict]:
+    """GET /app/installations/{id}; the body only if it belongs to our App, else None."""
     try:
         app_id, _ = _load_app_credentials()
     except RuntimeError as e:
@@ -170,7 +286,7 @@ async def verify_installation_belongs_to_app(installation_id: int, timeout: int 
             "[GitHubApp] gate=ownership_check_skipped installation_id=%d reason=%s",
             installation_id, e,
         )
-        return False
+        return None
 
     try:
         app_jwt = generate_app_jwt()
@@ -189,14 +305,14 @@ async def verify_installation_belongs_to_app(installation_id: int, timeout: int 
                         "status=%d body=%s",
                         installation_id, app_id, resp.status, body[:200],
                     )
-                    return False
+                    return None
                 data = await resp.json()
     except Exception as e:
         logger.warning(
             "[GitHubApp] gate=ownership_check_failed installation_id=%d app_id=%s reason=%s: %s",
             installation_id, app_id, type(e).__name__, e,
         )
-        return False
+        return None
 
     remote_app_id = str(data.get("app_id", "")).strip()
     if remote_app_id != app_id:
@@ -205,8 +321,8 @@ async def verify_installation_belongs_to_app(installation_id: int, timeout: int 
             "remote_app_id=%s",
             installation_id, app_id, remote_app_id,
         )
-        return False
-    return True
+        return None
+    return data
 
 
 def generate_app_jwt() -> str:

@@ -243,7 +243,11 @@ async def cmd_github(message: Message):
         if not base_url:
             await message.answer(t('github.config_error', lang, error="WEBHOOK_URL"))
             return
-        install_url = f"{base_url}/auth/github_app/setup?telegram_user_id={telegram_user_id}"
+        from clients.github_app import setup_link
+        install_url = setup_link(base_url, telegram_user_id)
+        if not install_url:
+            await message.answer(t('github.config_error', lang, error="GitHub App"))
+            return
         keyboard = InlineKeyboardMarkup(
             inline_keyboard=[
                 [InlineKeyboardButton(text=t('github.btn_connect', lang), url=install_url)]
