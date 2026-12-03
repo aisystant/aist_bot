@@ -26,6 +26,9 @@ MANIFEST_PATH = (
 )
 SLA_HOURS = 24
 ALERT_AGE_BUCKET_DAYS = 7
+# A change waiting in pilot for the next release is a queue, not a fault:
+# it becomes overdue only after this many days.
+QUEUE_OVERDUE_DAYS = 7
 DIRECTIONS = ("pilot_only", "new_architecture_only", "tree_difference")
 POLICY_KEYWORDS = re.compile(
     r"auth|privacy|token|secret|encrypt|gdpr|migrat|permission|password|oauth|payment|consent",
@@ -475,12 +478,26 @@ def inspect(
                     )
         append_manifest(manifest, records)
 
-    overdue = [
-        row
-        for row in records
-        if row["status"] == "unmatched"
-        and timestamp(row["sla_deadline_at"]) <= timestamp(now)
-    ]
+    unmatched = [row for row in records if row["status"] == "unmatched"]
+    queue = [row for row in unmatched if row["direction"] == "pilot_only"]
+    # Differing trees are explained by the queue unless production holds
+    # changes pilot lacks.
+    queue_explains_trees = bool(queue) and not any(
+        row["direction"] == "new_architecture_only" for row in unmatched
+    )
+    queue_limit = datetime.timedelta(days=QUEUE_OVERDUE_DAYS)
+
+    def is_overdue(row: dict) -> bool:
+        if row["direction"] == "pilot_only" or (
+            row["direction"] == "tree_difference" and queue_explains_trees
+        ):
+            return timestamp(now) - timestamp(row["first_seen_unmatched_at"]) >= queue_limit
+        return timestamp(row["sla_deadline_at"]) <= timestamp(now)
+
+    overdue = [row for row in unmatched if is_overdue(row)]
+    queue_oldest = min(
+        (row["first_seen_unmatched_at"] for row in queue), key=timestamp, default=None
+    )
     deadlines = [
         row["sla_deadline_at"] for row in records if row["status"] == "unmatched"
     ]
@@ -503,6 +520,7 @@ def inspect(
         "oldest_deadline_at": min(deadlines, key=timestamp) if deadlines else None,
         "records": records,
         "overdue": overdue,
+        "release_queue": {"count": len(queue), "oldest_first_seen_at": queue_oldest},
     }
 
 
@@ -723,7 +741,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.alert and report["overdue"]:
         try:
             report["alert_delivery"] = send_alert_deduped(
-                f"⚠️ WP-562: {len(report['overdue'])} неразрешённых записей старше {SLA_HOURS}ч. "
+                f"⚠️ WP-562: {len(report['overdue'])} неразрешённых записей просрочено "
+                f"(в проде есть изменения без pilot - старше {SLA_HOURS}ч, очередь на выпуск - старше {QUEUE_OVERDUE_DAYS} дн.). "
                 "Подробности в release-drift-manifest.jsonl.",
                 report["overdue"],
                 report["checked_at"],
