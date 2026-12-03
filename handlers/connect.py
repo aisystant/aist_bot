@@ -23,7 +23,7 @@ from aiogram.filters import Command, CommandObject
 
 from config import GATEWAY_MCP_URL, ORY_CLIENT_ID
 from db.queries import get_intern
-from db.queries.external_clients import create_auth_code, list_client_tokens, revoke_client_token
+from db.queries.external_clients import list_client_tokens, revoke_client_token
 from helpers.dual_write import resolve_ory_id_from_chat
 from clients.ory_oauth import ory_oauth
 from i18n import t
@@ -169,9 +169,7 @@ def _vscode_install_link() -> str:
     """Диплинк VS Code для one-click добавления MCP-сервера (DP.SC.190 SC3).
 
     Без токена: OAuth проходит нативно в VS Code при первом обращении к
-    GATEWAY_MCP_URL (тот же Ory-аккаунт, что и claude.ai Connector) — в
-    отличие от ict_-пути (/connect_external), рассчитанного на CLI-клиенты
-    без браузера.
+    GATEWAY_MCP_URL (тот же Ory-аккаунт, что и claude.ai Connector).
     """
     cfg = {"name": "Aisystant MCP", "type": "http", "url": GATEWAY_MCP_URL}
     return "vscode:mcp/install?" + urllib.parse.quote(json.dumps(cfg))
@@ -245,44 +243,24 @@ async def on_close(callback: CallbackQuery):
     await callback.message.edit_text(t('connect.closed', lang), parse_mode="Markdown")
 
 
-# ============= EXTERNAL CLIENT AUTH (WP-411 Ф2) =============
+# ============= EXTERNAL CLIENTS =============
 
 async def _handle_connect_external(message: Message):
-    """Генерирует одноразовый код для подключения внешнего AI-клиента (напр. Claude Code)."""
+    """Connection codes are closed (WP-262): say so and open the regular wizard."""
     chat_id = message.chat.id
-    logger.info(f"[ConnectExternal] START chat_id={chat_id}")
-
-    account_id = await resolve_ory_id_from_chat(chat_id)
-    if not account_id:
-        await message.answer(
-            "⚠️ Твой аккаунт ещё не связан с платформой. "
-            "Пройди онбординг и попробуй снова."
-        )
+    intern = await get_intern(chat_id)
+    lang = (intern.get('language') or 'ru') if intern else 'ru'
+    if not intern:
+        await message.answer(t('connect.need_start', lang))
         return
 
-    try:
-        code = await create_auth_code(chat_id, account_id)
-    except Exception as exc:
-        logger.error(f"[ConnectExternal] create_auth_code failed for chat_id={chat_id}: {exc}", exc_info=True)
-        await message.answer("⚠️ Ошибка создания кода, попробуй позже.")
+    t0_text, t0_keyboard = await _build_t0_gate_message(chat_id)
+    if t0_text:
+        await message.answer(t0_text, reply_markup=t0_keyboard)
         return
 
-    text = (
-        "🔑 *Код подключения внешнего клиента*\n\n"
-        f"`{code}`\n\n"
-        "⏱ Действителен *5 минут*.\n\n"
-        "*Шаги:*\n"
-        "1. Скопируй код выше\n"
-        "2. В терминале (из папки бота):\n"
-        f"`python3 scripts/test_external_auth.py --code {code}`\n\n"
-        "Увидишь галочки — всё работает и токен сохранён.\n\n"
-        "Активные подключения: /my\\_clients"
-    )
-    try:
-        await message.answer(text, parse_mode="Markdown")
-    except Exception as exc:
-        logger.error(f"[ConnectExternal] message.answer failed for chat_id={chat_id}: {exc}", exc_info=True)
-        await message.answer(f"Код: `{code}` (5 мин)", parse_mode="Markdown")
+    text = t('connect.external_codes_closed', lang) + "\n\n" + _build_menu_text(lang)
+    await message.answer(text, reply_markup=_build_menu_keyboard(lang), parse_mode="Markdown")
 
 
 @connect_router.message(Command("my_clients"))
@@ -299,7 +277,7 @@ async def cmd_my_clients(message: Message):
     if not tokens:
         await message.answer(
             "Нет активных внешних подключений.\n\n"
-            "Чтобы подключить внешний клиент: /connect external"
+            "Чтобы подключить внешний клиент: /connect"
         )
         return
 
