@@ -13,13 +13,9 @@ from typing import Optional, Dict, Any
 
 from config import get_logger, GITHUB_TOKEN_ENCRYPTION_KEY
 from db.connection import get_secrets_pool
+from db.queries.token_crypto import encrypt_text_token, require_encryption_key
 
 logger = get_logger(__name__)
-
-
-def _warn_if_no_key() -> None:
-    if not GITHUB_TOKEN_ENCRYPTION_KEY:
-        logger.warning("GITHUB_TOKEN_ENCRYPTION_KEY не установлен — токены хранятся в незашифрованном виде")
 
 
 async def get_github_connection(chat_id: int) -> Optional[Dict[str, Any]]:
@@ -66,7 +62,7 @@ async def save_github_connection(
 
     user_uuid: Ory UUID пользователя. Если None — пытаемся получить из ory_identity.
     """
-    _warn_if_no_key()
+    key = require_encryption_key()
     if user_uuid is None:
         user_uuid = await _get_user_uuid_by_chat_id(chat_id)
 
@@ -81,38 +77,22 @@ async def save_github_connection(
     # Это корректнее чем ON CONFLICT (chat_id), который ломается при коллизии user_uuid.
     pool = await get_secrets_pool()
     async with pool.acquire() as conn:
-        if GITHUB_TOKEN_ENCRYPTION_KEY:
-            await conn.execute('''
-                INSERT INTO public.github_connections
-                    (user_uuid, chat_id, access_token_encrypted, token_type, scope, github_username)
-                VALUES (
-                    $1, $2,
-                    public.pgp_sym_encrypt($3::text, $6::text),
-                    $4, $5, $7
-                )
-                ON CONFLICT (user_uuid) DO UPDATE SET
-                    chat_id = EXCLUDED.chat_id,
-                    access_token_encrypted = public.pgp_sym_encrypt($3::text, $6::text),
-                    token_type = $4,
-                    scope = $5,
-                    github_username = COALESCE($7, github_connections.github_username),
-                    updated_at = NOW()
-            ''', user_uuid, chat_id, access_token, token_type, scope,
-                GITHUB_TOKEN_ENCRYPTION_KEY, github_username)
-        else:
-            logger.warning(f"save_github_connection: no encryption key, storing placeholder for chat_id={chat_id}")
-            await conn.execute('''
-                INSERT INTO public.github_connections
-                    (user_uuid, chat_id, access_token_encrypted, token_type, scope, github_username)
-                VALUES ($1, $2, $3, $4, $5, $6)
-                ON CONFLICT (user_uuid) DO UPDATE SET
-                    chat_id = EXCLUDED.chat_id,
-                    access_token_encrypted = $3,
-                    token_type = $4,
-                    scope = $5,
-                    github_username = COALESCE($6, github_connections.github_username),
-                    updated_at = NOW()
-            ''', user_uuid, chat_id, b'no-key', token_type, scope, github_username)
+        await conn.execute('''
+            INSERT INTO public.github_connections
+                (user_uuid, chat_id, access_token_encrypted, token_type, scope, github_username)
+            VALUES (
+                $1, $2,
+                public.pgp_sym_encrypt($3::text, $6::text),
+                $4, $5, $7
+            )
+            ON CONFLICT (user_uuid) DO UPDATE SET
+                chat_id = EXCLUDED.chat_id,
+                access_token_encrypted = public.pgp_sym_encrypt($3::text, $6::text),
+                token_type = $4,
+                scope = $5,
+                github_username = COALESCE($7, github_connections.github_username),
+                updated_at = NOW()
+        ''', user_uuid, chat_id, access_token, token_type, scope, key, github_username)
     logger.info(f"Saved GitHub connection for user {chat_id} (user_uuid={user_uuid})")
 
 
@@ -298,16 +278,9 @@ async def sync_github_to_user_integrations(
 
         account_id = row['account_id']
 
-        # WP-253 Gap 1 fix: encrypt token before writing to user_integrations.
-        # Format: 'pgp:' + base64(pgp_sym_encrypt(token, key)).
-        # Legacy plaintext rows (no 'pgp:' prefix) remain readable by Activity Hub during migration.
-        if GITHUB_TOKEN_ENCRYPTION_KEY:
-            stored_token = await conn.fetchval(
-                "SELECT 'pgp:' || encode(public.pgp_sym_encrypt($1::text, $2::text), 'base64')",
-                access_token, GITHUB_TOKEN_ENCRYPTION_KEY,
-            )
-        else:
-            stored_token = access_token
+        # WP-253 Gap 1: encrypted as 'pgp:' + base64(...); never plaintext (WP-262 F3b).
+        # Legacy plaintext rows (no 'pgp:' prefix) remain readable by Activity Hub.
+        stored_token = await encrypt_text_token(conn, access_token)
 
         await conn.execute('''
             INSERT INTO public.user_integrations

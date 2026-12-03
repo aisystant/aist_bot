@@ -151,16 +151,9 @@ class GitHubOAuthClient:
                         token_type = tokens.get("token_type", "bearer")
                         scope = tokens.get("scope")
 
-                        # Кешируем
-                        self._cache[telegram_user_id] = {
-                            "access_token": access_token,
-                            "token_type": token_type,
-                            "scope": scope,
-                            "target_repo": None,
-                            "notes_path": "inbox/fleeting-notes.md",
-                        }
-
-                        # Сохраняем в БД
+                        # Save first, cache after: a refused write (e.g. no encryption
+                        # key, WP-262 F3b) must not leave a connection that works
+                        # only until the next restart.
                         from db.queries.github import save_github_connection
 
                         await save_github_connection(
@@ -169,6 +162,14 @@ class GitHubOAuthClient:
                             token_type=token_type,
                             scope=scope,
                         )
+
+                        self._cache[telegram_user_id] = {
+                            "access_token": access_token,
+                            "token_type": token_type,
+                            "scope": scope,
+                            "target_repo": None,
+                            "notes_path": "inbox/fleeting-notes.md",
+                        }
 
                         logger.info(
                             f"Successfully exchanged GitHub code for user {telegram_user_id}"
