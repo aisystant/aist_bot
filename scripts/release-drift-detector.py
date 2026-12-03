@@ -29,6 +29,7 @@ ALERT_AGE_BUCKET_DAYS = 7
 # A change waiting in pilot for the next release is a queue, not a fault:
 # it becomes overdue only after this many days.
 QUEUE_OVERDUE_DAYS = 7
+ALERT_TITLES_SHOWN = 3
 DIRECTIONS = ("pilot_only", "new_architecture_only", "tree_difference")
 POLICY_KEYWORDS = re.compile(
     r"auth|privacy|token|secret|encrypt|gdpr|migrat|permission|password|oauth|payment|consent",
@@ -81,10 +82,9 @@ class Git:
             rows.append((sign, sha, subject[0] if subject else ""))
         return rows
 
-    def is_ancestor(self, sha: str, tip: str) -> bool:
-        """True only when `sha` exists and is reachable from `tip`.
-
-        A missing object or any other git failure is "unproven", never "delivered".
+    def is_ancestor(self, sha: str, tip: str) -> bool | None:
+        """True: `sha` is reachable from `tip`. False: it exists and is not.
+        None: git could not tell (missing object, other failure) - never "delivered".
         """
         try:
             result = subprocess.run(
@@ -99,7 +99,9 @@ class Git:
             raise DetectorError(
                 f"git merge-base timed out after {self.timeout:g}s"
             ) from exc
-        return result.returncode == 0
+        if result.returncode in (0, 1):
+            return result.returncode == 0
+        return None
 
     def patch_id(self, sha: str) -> str:
         patch = self.run("show", "--pretty=format:", "--no-ext-diff", "--binary", sha)
@@ -454,7 +456,7 @@ def inspect(
                 if key in active_ids or prior["status"] != "unmatched":
                     continue
                 tip = counterpart_tip.get(prior["direction"])
-                if tip and prior["source_sha"] and git.is_ancestor(prior["source_sha"], tip):
+                if tip and prior["source_sha"] and git.is_ancestor(prior["source_sha"], tip) is True:
                     records.append(
                         {
                             **prior,
@@ -488,6 +490,9 @@ def inspect(
     queue_limit = datetime.timedelta(days=QUEUE_OVERDUE_DAYS)
 
     def is_overdue(row: dict) -> bool:
+        if row["direction"] == "new_architecture_only":
+            # A change that exists only in production is a rule breach, not a queue.
+            return True
         if row["direction"] == "pilot_only" or (
             row["direction"] == "tree_difference" and queue_explains_trees
         ):
@@ -495,6 +500,23 @@ def inspect(
         return timestamp(row["sla_deadline_at"]) <= timestamp(now)
 
     overdue = [row for row in unmatched if is_overdue(row)]
+    # Production must stay an ancestor of pilot: copies (cherry-picks) keep the
+    # patches equivalent, so only the history check sees them.
+    ancestry = git.is_ancestor(production, pilot)
+    if ancestry is None:
+        raise DetectorError("git could not compare production and pilot history")
+    if not ancestry:
+        overdue.append(
+            {
+                "delta_id": "production_not_ancestor",
+                "direction": "new_architecture_only",
+                "source_sha": production,
+                "source_subject": "Production is not an ancestor of pilot (merge production into pilot)",
+                "first_seen_unmatched_at": now,
+                "sla_deadline_at": now,
+                "status": "unmatched",
+            }
+        )
     queue_oldest = min(
         (row["first_seen_unmatched_at"] for row in queue), key=timestamp, default=None
     )
@@ -521,6 +543,7 @@ def inspect(
         "records": records,
         "overdue": overdue,
         "release_queue": {"count": len(queue), "oldest_first_seen_at": queue_oldest},
+        "production_is_ancestor_of_pilot": bool(ancestry),
     }
 
 
@@ -652,6 +675,67 @@ def send_alert_deduped(
         return "delivered"
 
 
+def last_successful_check(manifest: pathlib.Path) -> str:
+    """Latest recheck time in the journal; tolerant of a damaged journal."""
+    latest = None
+    try:
+        with manifest.open(encoding="utf-8") as source:
+            for line in source:
+                try:
+                    stamp = json.loads(line).get("last_rechecked_at")
+                    when = timestamp(stamp)
+                except (ValueError, TypeError, AttributeError):
+                    continue
+                if latest is None or when > latest:
+                    latest = when
+    except OSError:
+        return "неизвестно"
+    return latest.isoformat(timespec="minutes") if latest else "неизвестно"
+
+
+def error_alert_message(exc: Exception, manifest: pathlib.Path) -> str:
+    return (
+        f"⚠️ WP-562: детектор расхождений не смог проверить данные: {exc}. "
+        f"Последняя успешная проверка: {last_successful_check(manifest)}."
+    )
+
+
+def overdue_alert_message(overdue: list[dict]) -> str:
+    titled = sorted(
+        (row for row in overdue if row.get("source_subject")),
+        key=lambda row: timestamp(row["first_seen_unmatched_at"]),
+    )
+    shown = titled[:ALERT_TITLES_SHOWN]
+    lines = "\n".join(f"- {row['source_subject'][:80]}" for row in shown)
+    rest = len(overdue) - len(shown)
+    tail = f"\nи ещё {rest}." if rest > 0 else ""
+    return (
+        f"⚠️ WP-562: {len(overdue)} неразрешённых записей просрочено "
+        f"(только в проде и нарушение истории - сразу, очередь на выпуск - старше "
+        f"{QUEUE_OVERDUE_DAYS} дн.). Самые старые:\n{lines}{tail}\n"
+        "Подробности в release-drift-manifest.jsonl."
+    )
+
+
+def send_error_alert_deduped(
+    message: str,
+    now: str,
+    timeout: float,
+    source: str,
+    state_path: pathlib.Path,
+) -> str:
+    """One operational-failure alert per UTC day and cause; the next run of the
+    same failure is silent, so an outage cannot become an hourly stream."""
+    key = f"{now[:10]}:{message.split('Последняя')[0]}"
+    with manifest_lock(state_path):
+        prior = load_alert_state(state_path)
+        if prior is not None and prior.get("sent_key") == key:
+            return "deduped"
+        send_alert(message, timeout, source)
+        write_alert_state(state_path, {"sent_key": key, "sent_at": now})
+        return "delivered"
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", type=pathlib.Path, default=REPO_ROOT)
@@ -674,6 +758,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--alert",
         action="store_true",
         help="Deliver a Telegram alert on overdue drift/errors",
+    )
+    parser.add_argument(
+        "--alert-errors-only",
+        action="store_true",
+        help="Alert (once per day and cause) only when the check itself fails; "
+        "overdue drift is never sent in this mode",
     )
     parser.add_argument(
         "--alert-source",
@@ -723,12 +813,14 @@ def main(argv: list[str] | None = None) -> int:
         report = inspect(git, args.manifest, args.pilot_ref, args.production_ref)
     except (DetectorError, OSError, UnicodeError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
-        if args.alert:
+        if args.alert or args.alert_errors_only:
             try:
-                send_alert(
-                    "⚠️ WP-562: детектор расхождений не смог проверить данные. Проверьте журнал запуска.",
+                send_error_alert_deduped(
+                    error_alert_message(exc, args.manifest),
+                    datetime.datetime.now(datetime.timezone.utc).isoformat(),
                     args.git_timeout,
                     args.alert_source,
+                    args.manifest.parent / "release-drift-error-alert-state.json",
                 )
             except (DetectorError, OSError) as delivery_error:
                 print(f"ERROR: {delivery_error}", file=sys.stderr)
@@ -741,9 +833,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.alert and report["overdue"]:
         try:
             report["alert_delivery"] = send_alert_deduped(
-                f"⚠️ WP-562: {len(report['overdue'])} неразрешённых записей просрочено "
-                f"(в проде есть изменения без pilot - старше {SLA_HOURS}ч, очередь на выпуск - старше {QUEUE_OVERDUE_DAYS} дн.). "
-                "Подробности в release-drift-manifest.jsonl.",
+                overdue_alert_message(report["overdue"]),
                 report["overdue"],
                 report["checked_at"],
                 args.git_timeout,
