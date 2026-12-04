@@ -35,6 +35,7 @@ from db.queries.consent import (
     set_consent_grant,
     get_mentor_view_state,
     set_mentor_stream_view,
+    StreamViewNotEnabled,
 )
 from clients.gateway_mcp import gateway_mcp
 from clients.ory_oauth import ory_oauth
@@ -186,19 +187,26 @@ MENTOR_VIEW_HIDE_BUTTON = "Не показывать наставнику пот
 MENTOR_VIEW_SHOW_BUTTON = "Показывать наставнику потока мои данные"
 
 
+MENTOR_VIEW_NOT_ENABLED = "Переключатель ещё не включён, попробуйте позже."
+MENTOR_VIEW_SCREEN_FAILED = "Записано, не удалось обновить экран. Открой /consent ещё раз."
+# What the switch hides today (WP-578 Ф29 review H2): platform data only, not the stream chat.
+_MENTOR_VIEW_DATA = "ступень, самооценку, Чек-лист, характеристики, баллы и активность на платформе"
+
+
 def _mentor_view_text(state) -> str:
     if state["hidden"]:
         text = (
             "<b>Показ наставнику потока — отключён</b>\n\n"
-            "Наставники твоего потока не видят твою ступень, самооценку, активность и продвижение по Чек-листу. "
+            f"Наставники твоего потока не видят твои данные с платформы: {_MENTOR_VIEW_DATA}. "
             "В списке потока ты остаёшься с пометкой, что данные скрыты. "
+            "Переписку в чате потока этот переключатель не скрывает. "
             "Сами записи остаются у тебя до удаления аккаунта."
         )
     else:
         text = (
             "<b>Показ наставнику потока — включён</b>\n\n"
-            "Наставники твоего потока видят твою ступень, самооценку, активность и продвижение по Чек-листу: "
-            "участие в чате потока считается согласием на это. Отключить можно в любой момент."
+            f"Наставники твоего потока видят твои данные с платформы: {_MENTOR_VIEW_DATA}. "
+            "Участие в чате потока считается согласием на это. Отключить можно в любой момент."
         )
         if state["self_assessment_hidden"]:
             text += "\n\nРаньше ты отключил показ самооценки: это отключение действует как прежде, самооценку наставники не видят."
@@ -1016,20 +1024,24 @@ async def on_mentor_view(callback: CallbackQuery):
     if not account_id:
         await callback.message.answer("Аккаунт не привязан — попробуй /link.")
         return
-    if callback.data != MENTOR_VIEW_SCREEN:
-        try:
-            await set_mentor_stream_view(account_id, shown=callback.data == MENTOR_VIEW_SHOW)
-        except Exception as exc:
-            # No account id in the log: the scope and the error type are enough to investigate.
-            logger.error("[consent_mentor_view] write failed: %s", type(exc).__name__)
-            await callback.message.answer("Ошибка записи. Попробуй /consent ещё раз.")
-            return
-    state = await get_mentor_view_state(account_id)
-    text, keyboard = _mentor_view_text(state), _mentor_view_keyboard(state)
     if callback.data == MENTOR_VIEW_SCREEN:
-        await callback.message.answer(text, parse_mode="HTML", reply_markup=keyboard)
+        state = await get_mentor_view_state(account_id)
+        await callback.message.answer(_mentor_view_text(state), parse_mode="HTML", reply_markup=_mentor_view_keyboard(state))
         return
     try:
-        await callback.message.edit_text(text, parse_mode="HTML", reply_markup=keyboard)
+        await set_mentor_stream_view(account_id, shown=callback.data == MENTOR_VIEW_SHOW)
+    except StreamViewNotEnabled:
+        logger.info("[consent_mentor_view] refusal before the reader is ready: nothing written")
+        await callback.message.answer(MENTOR_VIEW_NOT_ENABLED)
+        return
     except Exception as exc:
-        logger.warning("[consent_mentor_view] edit_text failed: %s", type(exc).__name__)
+        # No account id in the log: the scope and the error type are enough to investigate.
+        logger.error("[consent_mentor_view] write failed: %s", type(exc).__name__)
+        await callback.message.answer("Ошибка записи. Попробуй /consent ещё раз.")
+        return
+    try:
+        state = await get_mentor_view_state(account_id)
+        await callback.message.edit_text(_mentor_view_text(state), parse_mode="HTML", reply_markup=_mentor_view_keyboard(state))
+    except Exception as exc:
+        logger.warning("[consent_mentor_view] screen refresh failed after the write: %s", type(exc).__name__)
+        await callback.message.answer(MENTOR_VIEW_SCREEN_FAILED)

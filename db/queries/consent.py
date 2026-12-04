@@ -423,11 +423,37 @@ async def get_mentor_view_state(account_id: str) -> MentorViewState:
     )
 
 
+class StreamViewNotEnabled(Exception):
+    """Отказ записать нельзя: функция наставника ещё не скрывает отказавшихся (часть G не применена)."""
+
+
+async def _stream_view_reader_ready(conn) -> bool:
+    """Часть G применена: mentor_read.participant_progress несёт пометку hiddenByParticipant.
+
+    До неё отказ сохранился бы, но ничего не скрыл бы, поэтому бот его не записывает.
+    """
+    return bool(await conn.fetchval(
+        """
+        SELECT EXISTS (
+            SELECT 1 FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+            WHERE n.nspname = 'mentor_read' AND p.proname = 'participant_progress'
+              AND p.prosrc LIKE '%hiddenByParticipant%'
+        )
+        """
+    ))
+
+
 async def set_mentor_stream_view(account_id: str, shown: bool) -> None:
-    """Показывать (shown=True) или не показывать наставнику потока данные участника."""
+    """Показывать (shown=True) или не показывать наставнику потока данные участника.
+
+    Raises:
+        StreamViewNotEnabled: отказ до применения части G (ничего не записано).
+    """
     from db.connection import get_learning_pool
     pool = await get_learning_pool()
     async with pool.acquire() as conn:
+        if not shown and not await _stream_view_reader_ready(conn):
+            raise StreamViewNotEnabled()
         async with conn.transaction():
             if shown:
                 await conn.execute(

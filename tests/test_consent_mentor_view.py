@@ -26,9 +26,14 @@ ACCOUNT = "11111111-2222-3333-4444-555555555555"
 
 
 class _FakeConn:
-    def __init__(self, rows=None):
+    def __init__(self, rows=None, reader_ready=True):
         self.executed: list[tuple[str, tuple]] = []
         self.rows = rows or []
+        self.reader_ready = reader_ready
+
+    async def fetchval(self, sql, *args):
+        assert "hiddenByParticipant" in sql
+        return self.reader_ready
 
     async def execute(self, sql, *args):
         self.executed.append((" ".join(sql.split()), args))
@@ -72,8 +77,8 @@ def fake_learning(monkeypatch):
     import db.connection as connection
     import db.queries.consent as consent
 
-    def install(rows=None):
-        conn = _FakeConn(rows)
+    def install(rows=None, reader_ready=True):
+        conn = _FakeConn(rows, reader_ready)
         monkeypatch.setattr(connection, "get_learning_pool", AsyncMock(return_value=_FakePool(conn)))
         monkeypatch.setattr(consent, "_post_consent_event", MagicMock())
         return conn, consent
@@ -154,7 +159,8 @@ async def test_hide_button_writes_the_refusal_and_shows_the_show_button(monkeypa
     write.assert_awaited_once_with(ACCOUNT, shown=False)
     text = callback.message.edit_text.await_args.args[0]
     markup = callback.message.edit_text.await_args.kwargs["reply_markup"]
-    assert "отключён" in text and "Чек-лист" in text
+    assert "отключён" in text and "Чек-лист" in text and "баллы" in text
+    assert "Переписку в чате потока этот переключатель не скрывает" in text
     assert markup.inline_keyboard[0][0].callback_data == handler.MENTOR_VIEW_SHOW
 
 
@@ -199,3 +205,53 @@ def test_status_keyboard_always_offers_the_mentor_view_screen():
     for consent in (None, {"opt_in": True}, {"opt_in": False}):
         rows = handler._status_keyboard(consent).inline_keyboard
         assert rows[-1][0].callback_data == handler.MENTOR_VIEW_SCREEN
+
+
+@pytest.mark.asyncio
+async def test_refusal_before_part_g_writes_nothing(fake_learning):
+    conn, consent = fake_learning(reader_ready=False)
+    with pytest.raises(consent.StreamViewNotEnabled):
+        await consent.set_mentor_stream_view(ACCOUNT, shown=False)
+    assert conn.executed == []
+    consent._post_consent_event.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_showing_again_before_part_g_still_works(fake_learning):
+    conn, consent = fake_learning(reader_ready=False)
+    await consent.set_mentor_stream_view(ACCOUNT, shown=True)
+    assert len(conn.executed) == 1
+
+
+@pytest.mark.asyncio
+async def test_handler_says_not_enabled_and_never_claims_hiding(monkeypatch):
+    import handlers.consent as handler
+    from db.queries.consent import StreamViewNotEnabled
+
+    monkeypatch.setattr(handler, "resolve_ory_id_from_chat", AsyncMock(return_value=ACCOUNT))
+    monkeypatch.setattr(handler, "set_mentor_stream_view", AsyncMock(side_effect=StreamViewNotEnabled()))
+    state = AsyncMock()
+    monkeypatch.setattr(handler, "get_mentor_view_state", state)
+
+    callback = _callback(handler.MENTOR_VIEW_HIDE)
+    await handler.on_mentor_view(callback)
+
+    assert callback.message.answer.await_args.args[0] == "Переключатель ещё не включён, попробуйте позже."
+    callback.message.edit_text.assert_not_awaited()
+    state.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_screen_refresh_failure_after_write_says_it_was_written(monkeypatch):
+    import handlers.consent as handler
+
+    monkeypatch.setattr(handler, "resolve_ory_id_from_chat", AsyncMock(return_value=ACCOUNT))
+    write = AsyncMock()
+    monkeypatch.setattr(handler, "set_mentor_stream_view", write)
+    monkeypatch.setattr(handler, "get_mentor_view_state", AsyncMock(side_effect=RuntimeError("db down")))
+
+    callback = _callback(handler.MENTOR_VIEW_SHOW)
+    await handler.on_mentor_view(callback)
+
+    write.assert_awaited_once_with(ACCOUNT, shown=True)
+    assert callback.message.answer.await_args.args[0].startswith("Записано, не удалось обновить экран")
