@@ -356,11 +356,13 @@ async def set_consent_grant(
         scope,
         granted,
     )
+    _post_consent_event(account_id, scope, granted, consent_version)
 
-    # WP-457 Ф10 (consent write-path fix): единственный writer этого scope обязан
-    # оставить отпечаток перехода в журнале (public.domain_event) — иначе grant/revoke
-    # происходит без аудируемого следа. Fire-and-forget, тот же паттерн, что и
-    # db/queries/events.py:log_event (legacy path не блокируется сбоем dual-write).
+
+def _post_consent_event(account_id: str, scope: str, granted: bool, consent_version: str) -> None:
+    """WP-457 Ф10 (consent write-path fix): a consent writer must leave the transition in the
+    journal (public.domain_event), otherwise a grant/revoke has no auditable trace. Fire-and-forget,
+    the same pattern as db/queries/events.py:log_event (a dual-write failure does not block)."""
     try:
         from helpers.dual_write import post_event
         asyncio.create_task(post_event(
@@ -374,6 +376,97 @@ async def set_consent_grant(
         ))
     except Exception as exc:
         logger.warning(f"[consent_grant] dual-write task schedule failed: {exc}")
+
+
+# WP-578 Ф29 (решение пилота 04.12, вариант Б′): один переключатель «показ наставнику потока».
+# Широкая область mentor_stream_view: по умолчанию показ включён (участие в чате потока —
+# согласие); отказ = записи области есть, и ни одна не действует; записей нет = показ.
+# Отказ скрывает от наставников всё (ступень, самооценку, активность, Чек-лист) — это читает
+# функция mentor_read.participant_progress (neon-migrations, часть G). Узкая область
+# mentor_self_assessment живёт отдельно и сюда не превращается. Правило записи то же, что у
+# learning-context-service (src/mentor-consent.ts): отказ закрывает все версии и всегда
+# оставляет строку-отказ, иначе «нет записей» прочиталось бы как показ.
+MENTOR_STREAM_VIEW_SCOPE = "mentor_stream_view"
+MENTOR_SELF_ASSESSMENT_SCOPE = "mentor_self_assessment"
+MENTOR_CONSENT_VERSION = "v1.0"
+
+
+class MentorViewState(TypedDict):
+    hidden: bool
+    """Широкий отказ: наставники потока не видят ничего."""
+    self_assessment_hidden: bool
+    """Узкий отказ, данный раньше: скрыта только самооценка (действует и при включённом показе)."""
+
+
+def _refused(rows: list, scope: str) -> bool:
+    """Записи области есть, и ни одна не действует."""
+    scoped = [r for r in rows if r["scope"] == scope]
+    return bool(scoped) and not any(r["active"] for r in scoped)
+
+
+async def get_mentor_view_state(account_id: str) -> MentorViewState:
+    from db.connection import get_learning_pool
+    pool = await get_learning_pool()
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            """
+            SELECT scope, (granted AND revoked_at IS NULL) AS active
+            FROM learning.consent_grant
+            WHERE account_id = $1::uuid AND scope = ANY($2::text[])
+            """,
+            account_id,
+            [MENTOR_STREAM_VIEW_SCOPE, MENTOR_SELF_ASSESSMENT_SCOPE],
+        )
+    return MentorViewState(
+        hidden=_refused(rows, MENTOR_STREAM_VIEW_SCOPE),
+        self_assessment_hidden=_refused(rows, MENTOR_SELF_ASSESSMENT_SCOPE),
+    )
+
+
+async def set_mentor_stream_view(account_id: str, shown: bool) -> None:
+    """Показывать (shown=True) или не показывать наставнику потока данные участника."""
+    from db.connection import get_learning_pool
+    pool = await get_learning_pool()
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            if shown:
+                await conn.execute(
+                    """
+                    INSERT INTO learning.consent_grant (
+                        account_id, scope, granted, consent_version, granted_at, interface
+                    ) VALUES ($1::uuid, $2, true, $3, NOW(), 'bot')
+                    ON CONFLICT (account_id, scope, consent_version) DO UPDATE
+                        SET granted = true,
+                            revoked_at = NULL,
+                            granted_at = NOW()
+                    """,
+                    account_id,
+                    MENTOR_STREAM_VIEW_SCOPE,
+                    MENTOR_CONSENT_VERSION,
+                )
+            else:
+                await conn.execute(
+                    """
+                    UPDATE learning.consent_grant
+                    SET granted = false, revoked_at = NOW()
+                    WHERE account_id = $1::uuid AND scope = $2 AND revoked_at IS NULL
+                    """,
+                    account_id,
+                    MENTOR_STREAM_VIEW_SCOPE,
+                )
+                await conn.execute(
+                    """
+                    INSERT INTO learning.consent_grant (
+                        account_id, scope, granted, consent_version, revoked_at, interface
+                    ) VALUES ($1::uuid, $2, false, $3, NOW(), 'bot')
+                    ON CONFLICT (account_id, scope, consent_version) DO NOTHING
+                    """,
+                    account_id,
+                    MENTOR_STREAM_VIEW_SCOPE,
+                    MENTOR_CONSENT_VERSION,
+                )
+    logger.info("[consent_grant] set scope=%s granted=%s", MENTOR_STREAM_VIEW_SCOPE, shown)
+    _post_consent_event(account_id, MENTOR_STREAM_VIEW_SCOPE, shown, MENTOR_CONSENT_VERSION)
 
 
 async def is_typing_tracking_disabled(account_id: str) -> bool:

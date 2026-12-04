@@ -33,6 +33,8 @@ from db.queries.consent import (
     count_practice_events_30d,
     get_consent_grant,
     set_consent_grant,
+    get_mentor_view_state,
+    set_mentor_stream_view,
 )
 from clients.gateway_mcp import gateway_mcp
 from clients.ory_oauth import ory_oauth
@@ -170,7 +172,45 @@ def _status_keyboard(consent, text_analysis: bool = False) -> InlineKeyboardMark
     else:
         rows.append([InlineKeyboardButton(text="🧠 Включить анализ текстов", callback_data="consent_text_analysis_on")])
 
+    # WP-578 Ф29: показ наставнику потока — свой экран (состояние читается там, не здесь).
+    rows.append([InlineKeyboardButton(text="👁 Показ наставнику потока", callback_data=MENTOR_VIEW_SCREEN)])
+
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+# WP-578 Ф29 (решение пилота 04.12, вариант Б′): один переключатель показа наставнику потока.
+MENTOR_VIEW_SCREEN = "consent_mentor_view"
+MENTOR_VIEW_HIDE = "consent_mentor_view_off"
+MENTOR_VIEW_SHOW = "consent_mentor_view_on"
+MENTOR_VIEW_HIDE_BUTTON = "Не показывать наставнику потока мои данные (ступень, самооценку, активность, Чек-лист)"
+MENTOR_VIEW_SHOW_BUTTON = "Показывать наставнику потока мои данные"
+
+
+def _mentor_view_text(state) -> str:
+    if state["hidden"]:
+        text = (
+            "<b>Показ наставнику потока — отключён</b>\n\n"
+            "Наставники твоего потока не видят твою ступень, самооценку, активность и продвижение по Чек-листу. "
+            "В списке потока ты остаёшься с пометкой, что данные скрыты. "
+            "Сами записи остаются у тебя до удаления аккаунта."
+        )
+    else:
+        text = (
+            "<b>Показ наставнику потока — включён</b>\n\n"
+            "Наставники твоего потока видят твою ступень, самооценку, активность и продвижение по Чек-листу: "
+            "участие в чате потока считается согласием на это. Отключить можно в любой момент."
+        )
+        if state["self_assessment_hidden"]:
+            text += "\n\nРаньше ты отключил показ самооценки: это отключение действует как прежде, самооценку наставники не видят."
+    return text
+
+
+def _mentor_view_keyboard(state) -> InlineKeyboardMarkup:
+    if state["hidden"]:
+        button = InlineKeyboardButton(text="👁 " + MENTOR_VIEW_SHOW_BUTTON, callback_data=MENTOR_VIEW_SHOW)
+    else:
+        button = InlineKeyboardButton(text="🙈 " + MENTOR_VIEW_HIDE_BUTTON, callback_data=MENTOR_VIEW_HIDE)
+    return InlineKeyboardMarkup(inline_keyboard=[[button]])
 
 
 async def _resolve_account(chat_id: int) -> tuple[dict | None, str | None]:
@@ -966,3 +1006,30 @@ async def on_text_analysis_off(callback: CallbackQuery):
         )
     except Exception as exc:
         logger.warning("[consent_text_analysis_off] edit_text failed: %s", exc)
+
+
+@consent_router.callback_query(F.data.in_({MENTOR_VIEW_SCREEN, MENTOR_VIEW_HIDE, MENTOR_VIEW_SHOW}))
+async def on_mentor_view(callback: CallbackQuery):
+    """WP-578 Ф29: экран и переключатель «показ наставнику потока» (область mentor_stream_view)."""
+    await callback.answer()
+    account_id = await resolve_ory_id_from_chat(callback.from_user.id)
+    if not account_id:
+        await callback.message.answer("Аккаунт не привязан — попробуй /link.")
+        return
+    if callback.data != MENTOR_VIEW_SCREEN:
+        try:
+            await set_mentor_stream_view(account_id, shown=callback.data == MENTOR_VIEW_SHOW)
+        except Exception as exc:
+            # No account id in the log: the scope and the error type are enough to investigate.
+            logger.error("[consent_mentor_view] write failed: %s", type(exc).__name__)
+            await callback.message.answer("Ошибка записи. Попробуй /consent ещё раз.")
+            return
+    state = await get_mentor_view_state(account_id)
+    text, keyboard = _mentor_view_text(state), _mentor_view_keyboard(state)
+    if callback.data == MENTOR_VIEW_SCREEN:
+        await callback.message.answer(text, parse_mode="HTML", reply_markup=keyboard)
+        return
+    try:
+        await callback.message.edit_text(text, parse_mode="HTML", reply_markup=keyboard)
+    except Exception as exc:
+        logger.warning("[consent_mentor_view] edit_text failed: %s", type(exc).__name__)
