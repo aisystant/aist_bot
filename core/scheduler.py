@@ -272,6 +272,19 @@ async def _classify_transport_error(chat_id: int, error: Exception) -> Exception
     return error
 
 
+async def _sync_nc_kind_presses():
+    """WP-568 F19 E4b: resend "do not send this" presses the center has not confirmed yet."""
+    from core.nc_preferences import sync_pending
+
+    try:
+        counts = await sync_pending()
+    except Exception as e:
+        logger.error(f"[Scheduler] NC kind press sync failed: {type(e).__name__}: {e}")
+        return
+    if any(counts.values()):
+        logger.info(f"[Scheduler] NC kind press sync: {counts}")
+
+
 async def _drain_delivery_queue():
     """WP-418 Ф3/Ф4: разобрать очередь Доставщика и доставить через транспорт.
 
@@ -1327,6 +1340,11 @@ def init_scheduler(bot_dispatcher, aiogram_dispatcher, bot_token: str) -> AsyncI
     _scheduler.add_job(_drain_event_outbox, 'cron', minute='*', max_instances=1)  # WP-567 Ф3в: дожим event_outbox
     _scheduler.add_job(_watch_event_outbox, 'cron', minute='*/10', max_instances=1)  # WP-567 Ф3в: сторож event_outbox
     _scheduler.add_job(_better_stack_heartbeat, 'cron', minute='*')  # WP-244: heartbeat ping каждую минуту
+    if os.getenv("NC_KIND_STATE_ENABLED") == "true":
+        _scheduler.add_job(  # WP-568 Ф19 Э4б: досылка нажатий «не присылать такое» в Центр
+            _sync_nc_kind_presses, 'interval',
+            seconds=int(os.getenv("NC_KIND_SYNC_INTERVAL_S", "60")), max_instances=1,
+        )
     # DISABLE_DISCOURSE_PUBLISHER=true — отключает автопубликацию в клуб (systemsworld.club),
     # оставляя остальной scheduler активным. Нужно для инстансов, подключённых к общей с прод
     # базе publication/community (напр. пилотный бот) — иначе два бота публикуют один и тот же
@@ -2827,6 +2845,7 @@ async def send_engagement_nudges():
         canonical_type_for_rule,
     )
     from core.claims import get_recent_claims, filter_cross_pipeline_candidates
+    from core.nc_preferences import SUPPRESS, decide_or_allow, load_center
     from db.queries.nudges import get_nudge_candidates
     from i18n import t
 
@@ -2890,6 +2909,8 @@ async def send_engagement_nudges():
     bot = Bot(token=_bot_token)
     total_sent = 0
     engagement_candidates = []  # NudgeCandidate list, built per-user, enqueued as one batch
+    # The "do not send this" button only while the center switch check is on (WP-568 F19 E4b).
+    mute_enabled = load_center() is not None
 
     try:
         for user in candidates:
@@ -2998,6 +3019,14 @@ async def send_engagement_nudges():
             if not nudges:
                 continue
 
+            # WP-568 F19 E4b: a kind the person switched off must not take the
+            # day's only slot from the other kinds, so drop it before choosing.
+            if mute_enabled:
+                nudges = [n for n in nudges
+                          if await decide_or_allow(chat_id, canonical_type_for_rule(n['rule_id'])) != SUPPRESS]
+                if not nudges:
+                    continue
+
             # Build message text for the first applicable nudge only — one
             # nudge per user per day, so there is no point paying for Haiku
             # personalization (is_ai_personalizable) on candidates that will
@@ -3030,6 +3059,7 @@ async def send_engagement_nudges():
                 [nudge], chat_id, {nudge_key: text},
                 active_today=active_today,
                 first_use_connect_full=first_use_connect_full,
+                mute_label=t('notification_center.mute_kind', lang) if mute_enabled else None,
             ))
     finally:
         await bot.session.close()

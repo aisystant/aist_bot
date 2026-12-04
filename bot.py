@@ -305,6 +305,17 @@ async def main():
     except Exception as _e:
         _log_migration_skipped("053 (interlocutor_stats)", _e)
 
+    # Migration 056: local mirror of Notification Center switches (WP-568 F19 E4b). Without
+    # the table the switch check falls back to "allow" and logs; nudges are not lost.
+    try:
+        _m056 = _il.import_module("db.migrations.056_wp568_nc_kind_state")
+        if await _m056.migrate_if_needed(await _get_pool()):
+            logger.info("✅ Migration 056: nc_kind_state создана")
+        else:
+            logger.info("✅ Migration 056: nc_kind_state уже существует")
+    except Exception as _e:
+        _log_migration_skipped("056 (nc_kind_state)", _e)
+
     # Fail-fast для денежных таблиц — ПОСЛЕ стартовых миграций выше, чтобы среда,
     # где роль умеет CREATE (пилот, dev), сначала вылечила себя сама. Падение здесь
     # = /health не поднимется = Railway не переключит трафик на эту ревизию.

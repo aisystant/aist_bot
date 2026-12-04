@@ -6752,3 +6752,42 @@ scheduler:
     ru: "Дайджест сегодня не сформировался — попробуйте /feed позже."
     en: "Today's digest could not be prepared — try /feed later."
     description: "Уведомление пользователю когда все попытки retry пре-генерации дайджеста исчерпаны"
+
+# -----------------------------------------------------------------------------
+# Центр уведомлений: «не присылать такое» под подсказками (WP-568 Ф19 Э4б)
+# -----------------------------------------------------------------------------
+notification_center:
+  mute_kind:
+    ru: "🔕 Не присылать такое"
+    en: "🔕 Don't send these"
+    description: "Кнопка под подсказкой: выключить этот вид подсказок в Центре уведомлений"
+    max_length: 30
+
+  mute_kind_done:
+    ru: "Хорошо, больше не пришлю: «{title}». Вернуть можно в настройках уведомлений."
+    en: "Got it, I won't send these anymore: “{title}”. You can turn them back on in notification settings."
+    description: "Ответ после нажатия «Не присылать такое»; {title} — название вида"
+
+  mute_kind_refused:
+    ru: "Этот вид уведомлений выключить нельзя."
+    en: "This kind of notification cannot be turned off."
+    description: "Ответ, если Центр уведомлений не дал выключить вид"
+
+  mute_kind_superseded:
+    ru: "Настройка этого вида только что изменилась в другом окне — я оставил её как есть. Проверьте настройки уведомлений."
+    en: "This setting was just changed in another window, so I left it as is. Please check your notification settings."
+    description: "Ответ, если человек изменил выключатель вида в другом окне позже нажатия"
+
+  kind_title:
+    engagement_reactivation:
+      ru: "Возвращение к работе"
+      en: "Getting back to work"
+      description: "Название вида уведомлений, как в каталоге Центра уведомлений"
+    practice_rhythm:
+      ru: "Ритм практики"
+      en: "Practice rhythm"
+      description: "Название вида уведомлений, как в каталоге Центра уведомлений"
+    recognition_progress:
+      ru: "Признание прогресса"
+      en: "Progress recognition"
+      description: "Название вида уведомлений, как в каталоге Центра уведомлений"

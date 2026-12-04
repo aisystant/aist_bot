@@ -104,6 +104,19 @@ jobs:
               raise SystemExit('F80 PostgreSQL tests must run without skips')
           print(f'{len(cases)} F80 PostgreSQL tests executed without skips')
           PY
+      - name: Test Notification Center switch mirror (WP-568 F19 E4b)
+        env:
+          PG_BIN: /usr/lib/postgresql/16/bin
+        run: |
+          python -m pytest tests/test_nc_preferences.py -v --tb=short \
+            --junitxml=nc-kind-results.xml
+          python - <<'PY'
+          import xml.etree.ElementTree as ET
+          cases = ET.parse('nc-kind-results.xml').findall('.//testcase')
+          if not cases or any(case.find('skipped') is not None for case in cases):
+              raise SystemExit('NC kind PostgreSQL tests must run without skips')
+          print(f'{len(cases)} NC kind tests executed without skips')
+          PY
       - name: Upload DT writer results
         if: always()
         uses: actions/upload-artifact@v4

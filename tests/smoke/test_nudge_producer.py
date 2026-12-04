@@ -22,7 +22,8 @@ def test_produces_candidate_with_correct_payload_shape():
     assert result == [
         NudgeCandidate(
             user_id=42, nudge_type="nudge_inactivity",
-            payload={"text": "Мы вас ждём", "format": "markdown"},
+            # nc_kind: the delivery path asks the Notification Center about this kind (WP-568 E4b).
+            payload={"text": "Мы вас ждём", "format": "markdown", "nc_kind": "engagement_reactivation"},
             dedup_key="nudge:42:nudge_inactivity", priority=4,
         )
     ]
@@ -51,6 +52,7 @@ def test_onboarding_category_suppressed_when_ai_client_connected():
     original = np.get_rule_config
     class _Rule:
         opt_out_category = "onboarding"
+        canonical_type = "onboarding_lifecycle"
     np.get_rule_config = lambda _rule_id: _Rule()
     try:
         nudges = [_analyze_result("onboarding_gap", "nudge_onboarding_gap")]

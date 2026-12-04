@@ -1176,3 +1176,13 @@ scheduler:
 
 training:
   setup_use_buttons: "Elige el modo de entrenamiento con los botones de arriba."
+
+notification_center:
+  mute_kind: "🔕 No enviar esto"
+  mute_kind_done: "Entendido, ya no enviaré: «{title}». Puedes reactivarlo en la configuración de notificaciones."
+  mute_kind_refused: "Este tipo de notificación no se puede desactivar."
+  mute_kind_superseded: "Esta configuración acaba de cambiar en otra ventana, así que la dejé como está. Revisa la configuración de notificaciones."
+  kind_title:
+    engagement_reactivation: "Volver al trabajo"
+    practice_rhythm: "Ritmo de práctica"
+    recognition_progress: "Reconocimiento del progreso"
