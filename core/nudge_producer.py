@@ -27,6 +27,7 @@ onboarding nudges once the AI client is connected.
 import logging
 
 from config.nudge_registry import get_rule_config
+from core.nc_preferences import PILOT_KINDS, mute_callback
 from core.nudge_delivery import NudgeCandidate
 from core.nudge_policy import stopgap_suppression_reason
 from core.onboarder.offer import offer_payload
@@ -79,6 +80,7 @@ def produce(
     text_by_nudge_key: dict[str, str],
     active_today: bool,
     first_use_connect_full: bool,
+    mute_label: str | None = None,
 ) -> list[NudgeCandidate]:
     """Turn engagement_analyzer.analyze() output into NudgeCandidate list.
 
@@ -91,6 +93,8 @@ def produce(
         active_today: user's last_active_date == MSK-today (state-predicate
             input; same МСК-calendar as engagement_analyzer._moscow_today()).
         first_use_connect_full: AI client connected (onboarding_state).
+        mute_label: text of the "do not send this" button; given only while the
+            Notification Center switch check is on (WP-568 F19 E4b).
 
     Returns:
         NudgeCandidate list, cooldown/class_cap/opt-out left to nudge_delivery.
@@ -111,12 +115,13 @@ def produce(
             continue
 
         try:
-            category = get_rule_config(rule_id).opt_out_category
+            rule = get_rule_config(rule_id)
+            category, kind = rule.opt_out_category, rule.canonical_type
         except KeyError:
             # Как до реестра: незамапленный rule_id — без категорийных гейтов,
             # но не уронить весь тик для остальных пользователей.
             logger.warning("[NudgeProducer] Unmapped rule_id %s — fallback category 'engagement'", rule_id)
-            category = "engagement"
+            category, kind = "engagement", None
 
         if category == "return" and active_today:
             continue  # 21-apr incident class: active user, no "come back".
@@ -132,6 +137,11 @@ def produce(
         if category == "onboarder":
             offer = offer_payload()
             payload["actions"] = [{"label": offer["button_text"], "action": offer["callback_data"]}]
+        if kind in PILOT_KINDS:
+            # The delivery path asks the Notification Center about this kind (E4b).
+            payload["nc_kind"] = kind
+            if mute_label:
+                payload.setdefault("actions", []).append({"label": mute_label, "action": mute_callback(kind)})
 
         out.append(
             NudgeCandidate(

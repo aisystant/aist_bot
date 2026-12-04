@@ -7,12 +7,14 @@ from __future__ import annotations
 """
 
 import logging
+from datetime import datetime, timezone
 
 from aiogram import Router, F
 from aiogram.types import CallbackQuery
 from aiogram.fsm.context import FSMContext
 
 from db.queries import get_intern
+from core.nc_preferences import MUTE_CALLBACK_PREFIX
 from i18n import t
 from states.feed.pause import PAUSE_CALLBACK, RESUME_CALLBACK
 from states.feed.pause import handle_toggle as handle_feed_toggle
@@ -28,6 +30,47 @@ callbacks_router = Router(name="callbacks")
 async def cb_noop(callback: CallbackQuery):
     """Разделитель в меню — без действия."""
     await callback.answer()
+
+
+# === «Не присылать такое» под подсказкой (WP-568 Ф19 Э4б) ===
+
+@callbacks_router.callback_query(F.data.startswith(MUTE_CALLBACK_PREFIX))
+async def cb_nc_mute_kind(callback: CallbackQuery):
+    """Switch a nudge kind off in the Notification Center for this person.
+
+    The press is kept locally first, so it holds even while the center is down;
+    the scheduler resends it until the center confirms (core.nc_preferences).
+    """
+    from core.nc_preferences import PILOT_KINDS, record_press
+
+    kind = callback.data[len(MUTE_CALLBACK_PREFIX):]
+    chat_id = callback.message.chat.id
+    intern = await get_intern(chat_id)
+    lang = ((intern or {}).get('language') or 'ru')
+    logger.info("[CB] nc mute kind=%s", kind)
+    if kind not in PILOT_KINDS:
+        logger.warning("[CB] nc mute: unknown kind %s", kind)
+        await callback.answer()
+        return
+    try:
+        outcome = await record_press(chat_id, kind, datetime.now(timezone.utc))
+    except Exception as e:
+        logger.error("[CB] nc mute failed kind=%s: %s: %s", kind, type(e).__name__, e)
+        await callback.answer(t('errors.processing_error', lang), show_alert=True)
+        return
+    await callback.answer()
+    try:
+        await callback.message.edit_reply_markup(reply_markup=None)
+    except Exception as e:
+        logger.debug("[CB] nc mute: keyboard not removed: %s", e)
+    if outcome == "superseded":
+        # The switch of this kind changed in another window after the press.
+        await callback.message.answer(t('notification_center.mute_kind_superseded', lang))
+    elif outcome in ("not_disableable", "kind_not_found"):
+        await callback.message.answer(t('notification_center.mute_kind_refused', lang))
+    else:  # applied, already off, kept in the bot, or waiting for the center
+        title = t(f'notification_center.kind_title.{kind}', lang)
+        await callback.message.answer(t('notification_center.mute_kind_done', lang, title=title))
 
 
 # === Сервисный реестр: единая точка входа для service:* callbacks ===

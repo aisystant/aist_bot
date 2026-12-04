@@ -365,6 +365,16 @@ async def _deliver_row_unguarded(conn, row, deliver_fn) -> str:
             await _set_status(conn, queue_id, "suppressed", "expired")
             return "suppressed"
     chat_id = row["chat_id"]
+    # A row may wait in the queue after the enqueue check; a "do not send this"
+    # press made meanwhile must still stop it (WP-568 F19 E4b).
+    nc_kind = content_spec.get("nc_kind")
+    if nc_kind:
+        from core.nc_preferences import SUPPRESS, decide_or_allow
+
+        if await decide_or_allow(chat_id, nc_kind) == SUPPRESS:
+            await _set_status(conn, queue_id, "suppressed", "kind_disabled")
+            logger.info("[Delivery] kind_disabled at send id=%s chat=%s", queue_id, chat_id)
+            return "suppressed"
     klass = row["notification_class"]
     journal_key = row["journal_key"] or f"delivery:{queue_id}"
 

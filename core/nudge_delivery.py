@@ -29,7 +29,8 @@ from enum import Enum
 from typing import Optional
 
 from db.connection import get_pool
-from core.notification_service import DELIVERY_TZ, delivery_lock_key
+from core.nc_preferences import SUPPRESS, decide_or_allow
+from core.notification_service import DELIVERY_TZ, _record_suppressed, delivery_lock_key
 from db.queries.notifications import fetch_recent_nudges_by_type
 
 logger = logging.getLogger(__name__)
@@ -105,7 +106,8 @@ async def get_recent_nudges_batch(
 
 
 async def select_and_enqueue(candidates: list[NudgeCandidate]) -> list[EnqueueResult]:
-    """Contract §2.2: группирует по user_id, применяет cooldown/class_cap/opt-out,
+    """Contract §2.2: группирует по user_id, применяет cooldown/class_cap и выключатель
+    вида в Центре уведомлений (opt-out по виду, WP-568 Ф19 Э4б),
     пишет в очередь доставки, возвращает результат по каждому кандидату."""
     if not candidates:
         return []
@@ -133,13 +135,6 @@ async def _select_and_enqueue_for_user(
     if not known:
         return results
 
-    if await _is_opted_out(user_id):
-        results.extend(
-            EnqueueResult(user_id=user_id, nudge_type=c.nudge_type, enqueued=False, reason="opt-out")
-            for c in known
-        )
-        return results
-
     # CLASS_EXCLUSIVE preempts: если хоть один exclusive-кандидат проходит, он
     # один уходит в очередь, остальные (любого типа) подавляются этим батчем.
     exclusive = [c for c in known if NUDGE_TYPE_CONFIG[c.nudge_type].class_cap == ClassCap.CLASS_EXCLUSIVE]
@@ -160,8 +155,22 @@ async def _select_and_enqueue_for_user(
 
 async def _try_enqueue_one(user_id: int, candidate: NudgeCandidate) -> EnqueueResult:
     config = NUDGE_TYPE_CONFIG[candidate.nudge_type]
+    queue_class = "capped" if config.class_cap == ClassCap.CLASS_CAPPED else candidate.nudge_type
 
     pool = await get_pool()
+    # Asked before the transaction: a network call must not hold the per-chat lock.
+    if await decide_or_allow(user_id, candidate.payload.get("nc_kind")) == SUPPRESS:
+        async with pool.acquire() as conn:
+            async with conn.transaction():
+                await conn.execute("SELECT pg_advisory_xact_lock(hashtext($1))", delivery_lock_key(user_id))
+                await _record_suppressed(
+                    conn, user_id, queue_class, candidate.payload, candidate.priority,
+                    candidate.dedup_key, "kind_disabled",
+                )
+        return EnqueueResult(
+            user_id=user_id, nudge_type=candidate.nudge_type, enqueued=False, reason="kind_disabled",
+        )
+
     async with pool.acquire() as conn:
         async with conn.transaction():
             # ТОТ ЖЕ буквальный ключ, что notification_service.enqueue()
@@ -221,7 +230,6 @@ async def _try_enqueue_one(user_id: int, candidate: NudgeCandidate) -> EnqueueRe
                     )
                 receipt_id = receipt["id"]
 
-            queue_class = "capped" if config.class_cap == ClassCap.CLASS_CAPPED else candidate.nudge_type
             idempotency_key = f"nudge:{user_id}:{_today_utc().isoformat()}:{candidate.nudge_type}"
             queue_row = await conn.fetchrow(
                 """INSERT INTO development.notification_queue
@@ -242,12 +250,6 @@ async def _try_enqueue_one(user_id: int, candidate: NudgeCandidate) -> EnqueueRe
                 )
 
     return EnqueueResult(user_id=user_id, nudge_type=candidate.nudge_type, enqueued=True, reason=None)
-
-
-async def _is_opted_out(user_id: int) -> bool:
-    """Hard-gate предпочтений (contract §2.2). Хранилища per-user пока нет (тот же
-    чокпоинт, что notification_service._is_opted_out) — честно возвращает False."""
-    return False
 
 
 def _today_utc() -> datetime.date:
