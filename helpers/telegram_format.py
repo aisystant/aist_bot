@@ -235,9 +235,9 @@ def _format_rp_table(header: list[str], rows: list[list[str]]) -> str:
 
     lines = []
     for cells in rows:
-        num = _get_cell(cells, idx_num, "").replace("*", "")
-        rp = _get_cell(cells, idx_rp, "").replace("*", "")
-        budget = _get_cell(cells, idx_budget, "")
+        num = html.escape(_get_cell(cells, idx_num, "").replace("*", ""))
+        rp = html.escape(_get_cell(cells, idx_rp, "").replace("*", ""))
+        budget = html.escape(_get_cell(cells, idx_budget, ""))
         status = _get_cell(cells, idx_status, "")
         priority = _get_cell(cells, idx_priority, "")
 
@@ -260,7 +260,8 @@ def _format_generic_table(header: list[str], rows: list[list[str]]) -> str:
     lines = []
     for cells in rows:
         # Берём первые 2-3 значимых ячейки
-        clean_cells = [c.replace("*", "") for c in cells if c.strip()]
+        # Cells are plain text for Telegram HTML: a "<inbox/...>" link target must not become a tag.
+        clean_cells = [html.escape(c.replace("*", "")) for c in cells if c.strip()]
         if clean_cells:
             lines.append("· " + " — ".join(clean_cells[:3]))
     return "\n".join(lines)

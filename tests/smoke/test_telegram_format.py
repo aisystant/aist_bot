@@ -117,3 +117,31 @@ def test_literal_placeholder_in_text():
     result = _inline_format(raw)
     # Функция не должна бросать исключение — это основной контракт
     assert isinstance(result, str)
+
+
+# ─── Table cells are plain text (WP-262 F4, 05.12: /rp failed on a "<inbox/...>" link) ───
+
+def test_generic_table_cell_with_angle_link_is_escaped():
+    """A Markdown link target in angle brackets inside a table must not reach Telegram as a tag."""
+    from helpers.telegram_format import format_strategy_content
+    plan = (
+        "| Код | Сценарий | Что проверяем |\n"
+        "|---|---|---|\n"
+        "| SC-561-01 | [План дня](<inbox/WP-561/WP-561.md#SC-561-01>) | a < b & c |\n"
+    )
+    result = format_strategy_content(plan)
+    assert "<inbox" not in result
+    assert "&lt;inbox/WP-561/WP-561.md#SC-561-01&gt;" in result
+    assert "a &lt; b &amp; c" in result
+
+
+def test_wp_table_cells_are_escaped():
+    from helpers.telegram_format import format_strategy_content
+    plan = (
+        "| # | РП | Бюджет | Статус |\n"
+        "|---|---|---|---|\n"
+        "| 1 | **Ремонт <draft>** | 2h | in_progress |\n"
+    )
+    result = format_strategy_content(plan)
+    assert "<draft>" not in result
+    assert "Ремонт &lt;draft&gt;" in result
