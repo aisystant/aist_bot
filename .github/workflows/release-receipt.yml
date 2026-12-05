@@ -47,11 +47,15 @@ jobs:
             echo "No previous production commit: contents not computed." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          # Paginated compare returns the commits of every page; keep only
-          # merge commits of pull requests.
-          numbers=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/compare/${PREVIOUS}...${SHA}" \
-            --jq '.commits[].commit.message | capture("^Merge pull request #(?<n>[0-9]+)")? | .n' \
-            | sort -un)
+          # Every commit of the release is asked for the pull requests it belongs
+          # to, so merge, squash and rebase merges are all found. Only merged
+          # pull requests count.
+          shas=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/compare/${PREVIOUS}...${SHA}" \
+            --jq '.commits[].sha')
+          numbers=$(for c in $shas; do
+              gh api "repos/${GITHUB_REPOSITORY}/commits/${c}/pulls" \
+                --jq '.[] | select(.merged_at != null) | .number'
+            done | sort -un)
           {
             echo "## Release contents"
             echo ""
