@@ -1,0 +1,76 @@
+name: Release receipt
+
+# WP-562 F12 (format agreed by the pilot 05.12.2026): the record of one release
+# names the pull requests it carried and their change codes.
+#
+# A separate workflow on purpose: release-promote.yml and the contour list are
+# pinned byte-for-byte by the guard at the protected tag wp562-guard-v1, so the
+# receipt cannot be added there without a new guard tag. This file runs after
+# every move of new-architecture (the release app's fast-forward) and only
+# reads: it is evidence, not a gate.
+
+on:
+  push:
+    branches: [new-architecture]
+
+permissions:
+  contents: read
+
+jobs:
+  receipt:
+    name: release-receipt
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Release contents
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.after }}
+          PREVIOUS: ${{ github.event.before }}
+          PUSHER: ${{ github.event.pusher.name }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## Release receipt"
+            echo ""
+            echo "| Field | Value |"
+            echo "|---|---|"
+            echo "| Released commit | \`${SHA}\` |"
+            echo "| Previous production | \`${PREVIOUS}\` |"
+            echo "| Moved by | ${PUSHER} |"
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [[ ! "$PREVIOUS" =~ ^[0-9a-f]{40}$ ]] || [[ "$PREVIOUS" =~ ^0+$ ]]; then
+            echo "No previous production commit: contents not computed." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # Paginated compare returns the commits of every page; keep only
+          # merge commits of pull requests.
+          numbers=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/compare/${PREVIOUS}...${SHA}" \
+            --jq '.commits[].commit.message | capture("^Merge pull request #(?<n>[0-9]+)")? | .n' \
+            | sort -un)
+          {
+            echo "## Release contents"
+            echo ""
+            if [ -z "$numbers" ]; then
+              echo "No merged pull requests in ${PREVIOUS}..${SHA} (direct commits only or the same commit)."
+            else
+              echo "| PR | Title | Change codes |"
+              echo "|---|---|---|"
+              for n in $numbers; do
+                pr=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${n}")
+                title=$(jq -r '.title | gsub("\\|"; "/")' <<<"$pr")
+                # Change code: a PR label like Ц110-01; else a code in the title.
+                codes=$(jq -r '[.labels[].name | select(test("^Ц[0-9]+-[0-9]+$"))] | join(", ")' <<<"$pr")
+                if [ -z "$codes" ]; then
+                  codes=$(grep -oE 'Ц[0-9]+-[0-9]+' <<<"$title" | paste -sd ',' - || true)
+                fi
+                echo "| #${n} | ${title} | ${codes:-not given} |"
+              done
+            fi
+            echo ""
+            echo "Post-release evidence: the Post-Deploy Health Check and Release drift observation runs for \`${SHA}\`."
+          } >> "$GITHUB_STEP_SUMMARY"
