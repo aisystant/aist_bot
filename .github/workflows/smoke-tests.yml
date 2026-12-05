@@ -132,6 +132,32 @@ jobs:
           path: rewards-f80-results.xml
           retention-days: 30
 
+  # WP-562: workflow_run from this workflow never reaches workflows on the
+  # default branch in this repository (no such run of release-guard-status or
+  # the drift observer was ever started), so after a green pilot push this job
+  # asks for the guard status explicitly. workflow_dispatch is the one event a
+  # GITHUB_TOKEN may start, and the dispatched file is the copy on
+  # new-architecture (released code), so nothing from this pilot commit runs
+  # with the status-writing token.
+  request-guard-status:
+    name: request-release-guard-status
+    runs-on: ubuntu-latest
+    needs: [smoke-tests, dt-writer-safety]
+    if: github.ref == 'refs/heads/pilot' && github.event_name == 'push'
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Dispatch release-guard-status for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          gh workflow run release-guard-status.yml -R "${GITHUB_REPOSITORY}" \
+            --ref new-architecture -f sha="${SHA}"
+          echo "Requested release-guard/pinned for ${SHA}"
+
   post-deploy-healthcheck:
     name: Post-Deploy Health Check
     runs-on: ubuntu-latest

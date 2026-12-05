@@ -12,6 +12,10 @@ name: Release guard status
 # push to pilot (since 05.12.2026 only the owner account, not the release app)
 # can get a genuine status.
 #
+# Trigger: workflow_run from the smoke workflow never fired in this repository
+# (05.12.2026), so smoke-tests.yml dispatches this workflow after a green pilot
+# push (job request-guard-status); workflow_run is kept in case it starts working.
+#
 # Trust: workflow_run executes this file from the default branch
 # (new-architecture = already released code). workflow_dispatch runs the file of
 # the chosen ref, so the job only runs on new-architecture, as in
