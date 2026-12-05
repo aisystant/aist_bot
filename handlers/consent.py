@@ -184,8 +184,8 @@ MENTOR_VIEW_SCREEN = "consent_mentor_view"
 MENTOR_VIEW_HIDE = "consent_mentor_view_off"
 MENTOR_VIEW_SHOW = "consent_mentor_view_on"
 # Short labels: Telegram cuts long inline-button text on phones; the full list is in the screen text.
-MENTOR_VIEW_HIDE_BUTTON = "Не показывать мои данные наставнику потока"
-MENTOR_VIEW_SHOW_BUTTON = "Показывать наставнику потока мои данные"
+MENTOR_VIEW_HIDE_BUTTON = "Скрыть мои данные от наставника"
+MENTOR_VIEW_SHOW_BUTTON = "Показывать мои данные наставнику"
 
 
 MENTOR_VIEW_NOT_ENABLED = "Переключатель ещё не включён, попробуйте позже."
