@@ -1,23 +1,21 @@
 """
 Стейт: Планы (интеграция со Стратегом).
 
-Хаб для просмотра DayPlan, WeekPlan и итогов недели из GitHub-репо стратега.
-Итоги недели читаются из секции «Итоги W{N}» в WeekPlan (fallback на WeekReport).
-Требует подключённого GitHub и выбранного strategy_repo.
+Хаб для просмотра плана дня, плана недели и итогов недели из репозитория стратега.
+Откуда берётся план, решает helpers/plan_view.py (WP-262 Ф4: через шлюз платформы;
+прежнее прямое чтение GitHub — только при выключенном PLANS_VIA_GATEWAY).
 
 Вход: по кнопке «Планы» из меню или через callback "service:plans"
 Выход: back → mode_select
 """
 
 import logging
-from datetime import datetime, timezone, timedelta
 from typing import Optional
 
 from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
 
 from states.base import BaseState
-
-MOSCOW_TZ = timezone(timedelta(hours=3))
+from helpers.plan_view import PLAN_DAY, PLAN_REPORT, PLAN_WEEK, plan_view
 from helpers.telegram_format import format_strategy_content
 from helpers.message_split import truncate_safe
 from i18n import t
@@ -29,7 +27,7 @@ class PlansState(BaseState):
     """
     Стейт планов — хаб с 3 кнопками.
 
-    Проверяет GitHub → показывает меню → по клику загружает контент.
+    Показывает меню → по клику загружает план через helpers/plan_view.py.
     """
 
     name = "common.plans"
@@ -61,55 +59,9 @@ class PlansState(BaseState):
             text += f'\n\n<a href="{repo_url}/tree/{branch}/current">Открыть в GitHub</a>'
         return text
 
-    async def _check_github(self, user) -> tuple[bool, Optional[str]]:
-        """Проверяет GitHub подключение и strategy_repo.
-
-        Returns:
-            (ready, strategy_repo) — если ready=False, сообщение уже отправлено.
-        """
-        from clients.github_oauth import github_oauth
-
-        chat_id = self._get_chat_id(user)
-        lang = self._get_lang(user)
-
-        if not await github_oauth.is_connected(chat_id):
-            keyboard = InlineKeyboardMarkup(inline_keyboard=[
-                [InlineKeyboardButton(
-                    text="🔗 GitHub",
-                    callback_data="conn_github",
-                )],
-                [InlineKeyboardButton(
-                    text=t('buttons.back', lang),
-                    callback_data="plans_back",
-                )],
-            ])
-            await self.send(user, t('plans.github_not_connected', lang), reply_markup=keyboard)
-            return False, None
-
-        strategy_repo = await github_oauth.get_strategy_repo(chat_id)
-        if not strategy_repo:
-            keyboard = InlineKeyboardMarkup(inline_keyboard=[
-                [InlineKeyboardButton(
-                    text="📁 " + t('plans.repo_not_selected', lang),
-                    callback_data="strategy_select_repo",
-                )],
-                [InlineKeyboardButton(
-                    text=t('buttons.back', lang),
-                    callback_data="plans_back",
-                )],
-            ])
-            await self.send(user, t('plans.repo_not_selected', lang), reply_markup=keyboard)
-            return False, None
-
-        return True, strategy_repo
-
     async def enter(self, user, context: dict = None) -> None:
         """Показываем хаб планов с 3 кнопками."""
         lang = self._get_lang(user)
-
-        ready, _ = await self._check_github(user)
-        if not ready:
-            return
 
         keyboard = InlineKeyboardMarkup(inline_keyboard=[
             [
@@ -159,21 +111,11 @@ class PlansState(BaseState):
         return None
 
     async def _show_content(self, user, callback: CallbackQuery, action: str) -> Optional[str]:
-        """Загружает и показывает контент из GitHub."""
-        from clients.github_strategy import github_strategy
-
+        """Загружает и показывает план (helpers/plan_view.py решает, откуда)."""
         chat_id = self._get_chat_id(user)
         lang = self._get_lang(user)
-
-        if action == "plans_day":
-            content = await github_strategy.get_day_plan(chat_id)
-            not_found_key = 'plans.not_found_day'
-        elif action == "plans_rp":
-            content = await github_strategy.get_week_plan(chat_id)
-            not_found_key = 'plans.not_found_week'
-        else:
-            content = await github_strategy.get_week_report(chat_id)
-            not_found_key = 'plans.not_found_report'
+        kind = {"plans_day": PLAN_DAY, "plans_rp": PLAN_WEEK, "plans_report": PLAN_REPORT}[action]
+        view = await plan_view(chat_id, kind, lang)
 
         # Кнопки: два других плана + назад
         all_actions = {
@@ -181,7 +123,7 @@ class PlansState(BaseState):
             "plans_rp": ("plans.week_plan", "plans_rp"),
             "plans_report": ("plans.week_report", "plans_report"),
         }
-        nav_buttons = []
+        nav_buttons = [[button] for button in view.buttons]
         for key, (label_key, cb_data) in all_actions.items():
             if key != action:
                 nav_buttons.append([InlineKeyboardButton(
@@ -192,30 +134,16 @@ class PlansState(BaseState):
         )])
         keyboard = InlineKeyboardMarkup(inline_keyboard=nav_buttons)
 
-        if not content:
-            # Monday fallback: DayPlan is not generated on Mondays, point to WeekPlan
-            is_monday = datetime.now(MOSCOW_TZ).weekday() == 0
-            if action == "plans_day" and is_monday:
-                monday_buttons = [
-                    [InlineKeyboardButton(
-                        text=t('plans.week_plan', lang), callback_data="plans_rp",
-                    )],
-                    [InlineKeyboardButton(
-                        text=t('plans.week_report', lang), callback_data="plans_report",
-                    )],
-                    [InlineKeyboardButton(
-                        text=t('buttons.back', lang), callback_data="plans_back_to_hub",
-                    )],
-                ]
-                await self.send(user, t('plans.not_found_day_monday', lang),
-                                reply_markup=InlineKeyboardMarkup(inline_keyboard=monday_buttons))
-                return None
-            await self.send(user, t(not_found_key, lang), reply_markup=keyboard)
+        if view.content is None:
+            text = view.message
+            if view.monday:
+                text += "\n\n" + t('plans.not_found_day_monday', lang)
+            await self.send(user, text, parse_mode="HTML", reply_markup=keyboard)
             return None
 
-        repo_url = await github_strategy.get_strategy_repo_url(chat_id)
-        branch = await github_strategy.get_strategy_branch(chat_id)
-        text = self._format_content(content, repo_url, branch)
+        text = self._format_content(view.content, view.repo_url, view.branch)
+        if view.note:
+            text = f"<i>{view.note}</i>\n\n{text}"
 
         # text уже HTML (из format_strategy_content) — только делим, не конвертируем
         from helpers.message_split import split_message_safe
