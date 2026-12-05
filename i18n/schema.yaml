@@ -5630,6 +5630,12 @@ twin:
   stage_self_assessed:
     ru: "самооценка по диагностике от {date}"
     en: "self-assessment from the diagnostic on {date}"
+  stage_assigned_calculated:
+    ru: "присвоена расчётом {date}"
+    en: "assigned by the calculation on {date}"
+  stage_assigned_mentor:
+    ru: "присвоена наставником {date}"
+    en: "assigned by a mentor on {date}"
   objective_label:
     ru: "Цель развития"
     en: "Development goal"

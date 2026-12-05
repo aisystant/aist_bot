@@ -103,12 +103,13 @@ def test_me_dashboard_keeps_stage_for_student():
 
 # ── «Мои данные» ──
 
-async def _mydata_fields(monkeypatch, profile: dict) -> dict:
+async def _mydata_fields(monkeypatch, profile: dict, platform_stage: dict = None) -> dict:
     from clients.gateway_mcp import gateway_mcp
     from states.utilities.mydata import MyDataState
 
     monkeypatch.setattr(gateway_mcp, "is_connected", lambda chat_id: True)
     monkeypatch.setattr(gateway_mcp, "get_user_profile", AsyncMock(return_value=profile))
+    monkeypatch.setattr(gateway_mcp, "get_my_stage", AsyncMock(return_value=platform_stage))
     return await MyDataState.__new__(MyDataState)._get_dt_profile(42)
 
 
@@ -127,12 +128,13 @@ async def test_mydata_keeps_stage_field_for_student(monkeypatch):
 
 # ── Settings → digital twin ──
 
-async def _settings_text(monkeypatch, profile: dict) -> str:
+async def _settings_text(monkeypatch, profile: dict, platform_stage: dict = None) -> str:
     from clients.gateway_mcp import gateway_mcp
     from states.common.settings import SettingsState
 
     monkeypatch.setattr(gateway_mcp, "is_connected", lambda chat_id: True)
     monkeypatch.setattr(gateway_mcp, "get_user_profile", AsyncMock(return_value=profile))
+    monkeypatch.setattr(gateway_mcp, "get_my_stage", AsyncMock(return_value=platform_stage))
     callback = SimpleNamespace(message=SimpleNamespace(edit_text=AsyncMock()))
     await SettingsState.__new__(SettingsState)._handle_twin_connection({"chat_id": 42, "language": "ru"}, callback)
     return callback.message.edit_text.await_args.args[0]
@@ -186,6 +188,29 @@ async def test_no_self_assessment_read_when_the_nightly_stage_exists(monkeypatch
     await _settings_text(monkeypatch, _profile(degree=STUDENT))
     await _settings_text(monkeypatch, _profile(degree=REFORMER, stage=None))
     read.assert_not_awaited()
+
+
+# ── Platform answer first (WP-602 Ф14.1, pilot 05.12.2026) ──
+
+_PLATFORM_CALCULATED = {"status": "calculated", "stage": 4, "as_of": "2026-12-01T03:36:50Z",
+                        "assigned_by": "automatic", "missing": [], "next_step": None}
+
+
+async def test_screens_show_the_platform_stage_with_who_and_when(monkeypatch):
+    read = AsyncMock(return_value=_SELF_ASSESSMENT)
+    monkeypatch.setattr("db.queries.cp_assessment.get_latest_cp_assessment", read)
+    expected = "Дисциплинированный (4/5) — присвоена расчётом 01.12.2026"
+
+    assert f"*{expected}*" in await _settings_text(monkeypatch, _profile(degree=STUDENT), _PLATFORM_CALCULATED)
+    fields = await _mydata_fields(monkeypatch, _profile(degree=STUDENT), _PLATFORM_CALCULATED)
+    assert fields["Ступень ученика"] == expected
+    read.assert_not_awaited()  # the platform answered: no direct self-assessment read
+
+
+async def test_platform_unknown_hides_the_twin_stage(monkeypatch):
+    unknown = {"status": "unknown", "stage": None, "as_of": None, "assigned_by": None,
+               "missing": ["diagnostic"], "next_step": None}
+    assert "Ступень ученика" not in await _mydata_fields(monkeypatch, _profile(degree=STUDENT), unknown)
 
 
 # ── /progress → «Диагностический профиль» ──
