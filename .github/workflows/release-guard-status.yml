@@ -9,13 +9,15 @@ name: Release guard status
 # What a required "release-guard/pinned" proves: the commit is in pilot, its
 # smoke run passed and the pinned guard accepted it (pinned release files intact,
 # legacy cutover off). It does not prove who wrote the commit: anyone who can
-# push to pilot (today including the release app) can get a genuine status.
+# push to pilot (since 05.12.2026 only the owner account, not the release app)
+# can get a genuine status.
 #
 # Trust: workflow_run executes this file from the default branch
 # (new-architecture = already released code). workflow_dispatch runs the file of
 # the chosen ref, so the job only runs on new-architecture, as in
 # release-promote.yml. The guard itself comes from the protected tag
-# wp562-guard-v1. No code of the candidate is executed.
+# wp562-guard-v2, signed by the owner (verified against the owner GitHub signing keys).
+# No code of the candidate is executed.
 #
 # Order of enabling (peer session 2026-12-05-06): merge into pilot → release →
 # wait until a new pilot commit carries the status → only then add the status
@@ -95,14 +97,28 @@ jobs:
       - name: Pinned contour gate for the commit
         id: guard
         env:
+          GH_TOKEN: ${{ github.token }}
           SHA: ${{ steps.target.outputs.sha }}
-          PINNED_GUARD_REF: refs/tags/wp562-guard-v1
+          # Layer 2 (pilot decision 05.12.2026): the guard is taken only from a
+          # tag signed by the owner's SSH signing key registered on GitHub. The
+          # tag is also protected by the wp562-guard-* ruleset; the signature
+          # makes a replaced guard detectable even if that ruleset is removed.
+          PINNED_GUARD_TAG: wp562-guard-v2
           PINNED_GUARD_PATH: scripts/release_control_import_guard.py
+          GUARD_OWNER: TserenTserenov
         run: |
           set -euo pipefail
           guard_file=$(mktemp)
-          trap 'rm -f "${guard_file}"' EXIT
-          git show "${PINNED_GUARD_REF}:${PINNED_GUARD_PATH}" > "${guard_file}"
+          signers_file=$(mktemp)
+          trap 'rm -f "${guard_file}" "${signers_file}"' EXIT
+          gh api "users/${GUARD_OWNER}/ssh_signing_keys" --jq '.[].key' \
+            | sed "s/^/${GUARD_OWNER} /" > "${signers_file}"
+          if [ ! -s "${signers_file}" ]; then
+            echo "::error::${GUARD_OWNER} has no SSH signing key on GitHub; the guard tag cannot be verified."
+            exit 1
+          fi
+          git -c gpg.ssh.allowedSignersFile="${signers_file}" verify-tag "${PINNED_GUARD_TAG}"
+          git show "refs/tags/${PINNED_GUARD_TAG}:${PINNED_GUARD_PATH}" > "${guard_file}"
           python3 "${guard_file}" \
             --branch new-architecture \
             --repo-root . \
@@ -124,13 +140,13 @@ jobs:
           set -euo pipefail
           if [ "$GUARD" = success ]; then
             state=success
-            description="Pinned guard wp562-guard-v1 accepted this commit"
+            description="Signed guard wp562-guard-v2 accepted this commit"
           elif [ "$SMOKE" = failure ]; then
             state=failure
             description="Pilot smoke run did not succeed; guard not run"
           else
             state=failure
-            description="Pinned guard did not accept this commit (guard step: ${GUARD})"
+            description="Signed guard did not accept this commit or its signature failed (guard step: ${GUARD})"
           fi
           # A transient API error must not leave the commit without a status:
           # three attempts, then the job fails loudly.
