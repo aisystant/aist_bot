@@ -75,6 +75,12 @@ def test_platform_self_assessment_is_a_self_assessment():
         "stage": 4, "assessed_on": date(2026, 11, 11), "assigned": None}
 
 
+def test_platform_lms_transfer_is_shown_as_transferred():
+    info = learner_stage({}, LEARNER, _platform("lms_transfer", 2, "2026-06-11T09:00:00+00:00"), NOW)
+    assert info == {"stage": 2, "assessed_on": date(2026, 6, 11), "assigned": "lms_transfer"}
+    assert stage_text(info, "ru") == "Практикующий (2/5) — перенесена из LMS 11.06.2026"
+
+
 def test_platform_unknown_means_no_stage_even_with_a_twin_stage():
     assert learner_stage(_derived(2), LEARNER, _platform("unknown", None, None), NOW) is None
 
@@ -89,3 +95,16 @@ def test_stage_text_marks_who_assigned_and_the_self_assessment():
         "Систематический (3/5) — присвоена расчётом 01.12.2026")
     assert stage_text({"stage": 3, "assessed_on": date(2026, 12, 1), "assigned": "mentor"}, "ru") == (
         "Систематический (3/5) — присвоена наставником 01.12.2026")
+
+
+async def test_platform_stage_is_an_optional_read(monkeypatch):
+    """A slow platform must neither delay the screen nor trip the breaker for other gateway tools."""
+    from unittest.mock import AsyncMock
+
+    from clients.gateway_mcp import gateway_mcp
+
+    call = AsyncMock(return_value=None)
+    monkeypatch.setattr(gateway_mcp, "_call", call)
+    assert await gateway_mcp.get_my_stage(42) is None
+    assert call.await_args.kwargs["timeout"] == 5
+    assert call.await_args.kwargs["best_effort"] is True

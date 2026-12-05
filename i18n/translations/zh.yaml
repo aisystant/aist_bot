@@ -1171,6 +1171,7 @@ twin:
   stage_self_assessed: "{date} 诊断自评"
   stage_assigned_calculated: "{date} 由计算评定"
   stage_assigned_mentor: "{date} 由导师评定"
+  stage_lms_transfer: "{date} 从 LMS 迁移"
   objective_label: "发展目标"
   roles_label: "角色"
   time_budget_label: "时间预算"

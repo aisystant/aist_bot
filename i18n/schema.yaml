@@ -5636,6 +5636,9 @@ twin:
   stage_assigned_mentor:
     ru: "присвоена наставником {date}"
     en: "assigned by a mentor on {date}"
+  stage_lms_transfer:
+    ru: "перенесена из LMS {date}"
+    en: "transferred from the LMS on {date}"
   objective_label:
     ru: "Цель развития"
     en: "Development goal"
