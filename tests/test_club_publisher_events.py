@@ -165,6 +165,19 @@ async def test_enqueue_failure_is_logged_not_raised(monkeypatch, caplog):
     assert "enqueue failed club-publication:pilot:7:published" in caplog.text
 
 
+async def test_enqueue_failure_log_shortens_the_account_and_drops_the_error_text(monkeypatch, caplog):
+    import db.connection as db_connection
+
+    async def broken_pool():
+        raise RuntimeError(f"duplicate key value (account_id)=({ACCOUNT})")
+
+    monkeypatch.setattr(db_connection, "get_pool", broken_pool)
+    key = f"club-publication-queue-low:pilot:{ACCOUNT}:2026-11-09"
+    assert await events._enqueue(key, "club_publication_queue_low", ACCOUNT, {}) is False
+    assert ACCOUNT not in caplog.text
+    assert "enqueue failed club-publication-queue-low:pilot:25d91dbb…:2026-11-09 (RuntimeError)" in caplog.text
+
+
 def test_outbox_serves_fewest_attempts_first():
     """A permanently rejected row must not hold the head of the queue."""
     import inspect
