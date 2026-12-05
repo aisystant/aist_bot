@@ -3,18 +3,18 @@
 
 /rp     — текущий WeekPlan (рабочие продукты на неделю)
 /plan   — DayPlan на сегодня
-/report — итоги недели (секция «Итоги W{N}» из WeekPlan, fallback на WeekReport)
-"""
+/report — итоги недели (последний WeekReport)
 
-from datetime import datetime, timezone, timedelta
+Откуда берётся план, решает helpers/plan_view.py (WP-262 Ф4: через шлюз платформы;
+прежнее прямое чтение GitHub — только при выключенном PLANS_VIA_GATEWAY).
+"""
 
 from aiogram import Router, F
 from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
 
 from config import get_logger
-
-MOSCOW_TZ = timezone(timedelta(hours=3))
 from db.queries import get_intern
+from helpers.plan_view import PLAN_DAY, PLAN_REPORT, PLAN_WEEK, plan_view
 from helpers.telegram_format import format_strategy_content
 from helpers.message_split import truncate_safe
 from i18n import t
@@ -58,183 +58,76 @@ def _truncate(text: str, lang: str = 'ru') -> str:
     return truncate_safe(text, suffix=f"\n\n{t('strategist.truncated', lang)}")
 
 
-def _format(content: str, lang: str = 'ru', repo_url: str = None, branch: str = "main") -> str:
+def _format(content: str, lang: str = 'ru', repo_url: str = None, branch: str = "main",
+            note: str = None) -> str:
+    """Plan as Telegram HTML; the note (already escaped) goes first and is counted in the limit."""
     text = format_strategy_content(content)
+    if note:
+        text = f"<i>{note}</i>\n\n{text}"
     text = _truncate(text, lang)
     if repo_url:
         text += f'\n\n<a href="{repo_url}/tree/{branch}/current">{t("strategist.open_in_github", lang)}</a>'
     return text
 
 
-async def _check_strategy_ready_msg(message: Message, lang: str) -> tuple[bool, int]:
-    from clients.github_oauth import github_oauth
-    telegram_user_id = message.chat.id
-
-    if not await github_oauth.is_connected(telegram_user_id):
-        await message.answer(t('strategist.github_not_connected', lang))
-        return False, telegram_user_id
-
-    strategy_repo = await github_oauth.get_strategy_repo(telegram_user_id)
-    if not strategy_repo:
-        keyboard = InlineKeyboardMarkup(
-            inline_keyboard=[[InlineKeyboardButton(
-                text=t('strategist.btn_select_repo', lang),
-                callback_data="strategy_select_repo",
-            )]]
-        )
-        await message.answer(t('strategist.repo_not_selected', lang), reply_markup=keyboard)
-        return False, telegram_user_id
-
-    return True, telegram_user_id
+async def _answer_plan(message: Message, chat_id: int, kind: str, lang: str,
+                       nav: InlineKeyboardMarkup = None) -> None:
+    """Отправляет план вида kind (или объяснение, почему его нет) в чат сообщения."""
+    view = await plan_view(chat_id, kind, lang)
+    rows = [[button] for button in view.buttons] + (nav.inline_keyboard if nav else [])
+    keyboard = InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
+    if view.content is None:
+        text = view.message
+        if view.monday:
+            text += "\n\n" + t('plans.not_found_day_monday', lang)
+        await message.answer(text, parse_mode="HTML", reply_markup=keyboard)
+        return
+    text = _format(view.content, lang, view.repo_url, view.branch, view.note)
+    await message.answer(text, parse_mode="HTML", disable_web_page_preview=True, reply_markup=keyboard)
 
 
-async def _check_strategy_ready_cb(callback: CallbackQuery, lang: str) -> tuple[bool, int]:
-    from clients.github_oauth import github_oauth
-    telegram_user_id = callback.from_user.id
+async def _command_plan(message: Message, kind: str) -> None:
+    intern = await get_intern(message.chat.id)
+    await _answer_plan(message, message.chat.id, kind, _lang(intern))
 
-    if not await github_oauth.is_connected(telegram_user_id):
-        await callback.answer(t('strategist.not_connected_alert', lang), show_alert=True)
-        return False, telegram_user_id
 
-    strategy_repo = await github_oauth.get_strategy_repo(telegram_user_id)
-    if not strategy_repo:
-        await callback.answer(t('strategist.repo_not_selected_alert', lang), show_alert=True)
-        return False, telegram_user_id
-
-    return True, telegram_user_id
+async def _callback_plan(callback: CallbackQuery, kind: str, current: str) -> None:
+    intern = await get_intern(callback.from_user.id)
+    lang = _lang(intern)
+    await callback.answer()
+    await _answer_plan(callback.message, callback.from_user.id, kind, lang, _nav_keyboard(current, lang))
 
 
 @strategist_router.message(F.text == "/rp")
 async def cmd_rp(message: Message):
-    intern = await get_intern(message.chat.id)
-    lang = _lang(intern)
-    ready, user_id = await _check_strategy_ready_msg(message, lang)
-    if not ready:
-        return
-
-    from clients.github_strategy import github_strategy
-    content = await github_strategy.get_week_plan(user_id)
-    if not content:
-        await message.answer(t('strategist.weekplan_not_found', lang))
-        return
-
-    repo_url = await github_strategy.get_strategy_repo_url(user_id)
-    branch = await github_strategy.get_strategy_branch(user_id)
-    await message.answer(_format(content, lang, repo_url, branch), parse_mode="HTML", disable_web_page_preview=True)
+    await _command_plan(message, PLAN_WEEK)
 
 
 @strategist_router.message(F.text == "/plan")
 async def cmd_plan(message: Message):
-    intern = await get_intern(message.chat.id)
-    lang = _lang(intern)
-    ready, user_id = await _check_strategy_ready_msg(message, lang)
-    if not ready:
-        return
-
-    from clients.github_strategy import github_strategy
-    content = await github_strategy.get_day_plan(user_id)
-    if not content:
-        is_monday = datetime.now(MOSCOW_TZ).weekday() == 0
-        if is_monday:
-            await message.answer(t('strategist.dayplan_not_found_monday', lang))
-        else:
-            await message.answer(t('strategist.dayplan_not_found', lang))
-        return
-
-    repo_url = await github_strategy.get_strategy_repo_url(user_id)
-    branch = await github_strategy.get_strategy_branch(user_id)
-    await message.answer(_format(content, lang, repo_url, branch), parse_mode="HTML", disable_web_page_preview=True)
+    await _command_plan(message, PLAN_DAY)
 
 
 @strategist_router.message(F.text == "/report")
 async def cmd_report(message: Message):
-    intern = await get_intern(message.chat.id)
-    lang = _lang(intern)
-    ready, user_id = await _check_strategy_ready_msg(message, lang)
-    if not ready:
-        return
-
-    from clients.github_strategy import github_strategy
-    content = await github_strategy.get_week_report(user_id)
-    if not content:
-        await message.answer(t('strategist.weekreport_not_found', lang))
-        return
-
-    repo_url = await github_strategy.get_strategy_repo_url(user_id)
-    branch = await github_strategy.get_strategy_branch(user_id)
-    await message.answer(_format(content, lang, repo_url, branch), parse_mode="HTML", disable_web_page_preview=True)
+    await _command_plan(message, PLAN_REPORT)
 
 
 # --- Callback-кнопки из уведомлений стратега ---
 
 @strategist_router.callback_query(F.data == "strat_plan")
 async def callback_strat_plan(callback: CallbackQuery):
-    intern = await get_intern(callback.from_user.id)
-    lang = _lang(intern)
-    ready, user_id = await _check_strategy_ready_cb(callback, lang)
-    if not ready:
-        return
-    await callback.answer()
-
-    from clients.github_strategy import github_strategy
-    content = await github_strategy.get_day_plan(user_id)
-    kb = _nav_keyboard("strat_plan", lang)
-    if not content:
-        is_monday = datetime.now(MOSCOW_TZ).weekday() == 0
-        if is_monday:
-            await callback.message.answer(t('strategist.dayplan_not_found_monday', lang), reply_markup=kb)
-        else:
-            await callback.message.answer(t('strategist.dayplan_not_found', lang), reply_markup=kb)
-        return
-
-    repo_url = await github_strategy.get_strategy_repo_url(user_id)
-    branch = await github_strategy.get_strategy_branch(user_id)
-    await callback.message.answer(_format(content, lang, repo_url, branch), parse_mode="HTML",
-                                  disable_web_page_preview=True, reply_markup=kb)
+    await _callback_plan(callback, PLAN_DAY, "strat_plan")
 
 
 @strategist_router.callback_query(F.data == "strat_rp")
 async def callback_strat_rp(callback: CallbackQuery):
-    intern = await get_intern(callback.from_user.id)
-    lang = _lang(intern)
-    ready, user_id = await _check_strategy_ready_cb(callback, lang)
-    if not ready:
-        return
-    await callback.answer()
-
-    from clients.github_strategy import github_strategy
-    content = await github_strategy.get_week_plan(user_id)
-    kb = _nav_keyboard("strat_rp", lang)
-    if not content:
-        await callback.message.answer(t('strategist.weekplan_not_found', lang), reply_markup=kb)
-        return
-
-    repo_url = await github_strategy.get_strategy_repo_url(user_id)
-    branch = await github_strategy.get_strategy_branch(user_id)
-    await callback.message.answer(_format(content, lang, repo_url, branch), parse_mode="HTML",
-                                  disable_web_page_preview=True, reply_markup=kb)
+    await _callback_plan(callback, PLAN_WEEK, "strat_rp")
 
 
 @strategist_router.callback_query(F.data == "strat_report")
 async def callback_strat_report(callback: CallbackQuery):
-    intern = await get_intern(callback.from_user.id)
-    lang = _lang(intern)
-    ready, user_id = await _check_strategy_ready_cb(callback, lang)
-    if not ready:
-        return
-    await callback.answer()
-
-    from clients.github_strategy import github_strategy
-    content = await github_strategy.get_week_report(user_id)
-    kb = _nav_keyboard("strat_report", lang)
-    if not content:
-        await callback.message.answer(t('strategist.weekreport_not_found', lang), reply_markup=kb)
-        return
-
-    repo_url = await github_strategy.get_strategy_repo_url(user_id)
-    branch = await github_strategy.get_strategy_branch(user_id)
-    await callback.message.answer(_format(content, lang, repo_url, branch), parse_mode="HTML",
-                                  disable_web_page_preview=True, reply_markup=kb)
+    await _callback_plan(callback, PLAN_REPORT, "strat_report")
 
 
 @strategist_router.callback_query(F.data == "strat_day_close")
