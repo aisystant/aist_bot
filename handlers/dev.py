@@ -6,6 +6,7 @@ from __future__ import annotations
 Доступны только для DEVELOPER_CHAT_ID.
 """
 
+import html
 import logging
 import os
 
@@ -1047,7 +1048,41 @@ async def cmd_nudge_test(message: Message):
         await message.answer("✅ Nudges отправлены. Проверьте логи.", parse_mode="HTML")
     except Exception as e:
         logger.error(f"[Dev] /nudge_test error: {e}", exc_info=True)
-        await message.answer(f"<b>/nudge_test error:</b>\n<code>{e}</code>", parse_mode="HTML")
+        # The error text can hold "<...>" (e.g. "<class 'NoneType'>"); unescaped, Telegram
+        # refuses the whole message and the developer sees nothing.
+        await message.answer(f"<b>/nudge_test error:</b>\n<code>{html.escape(str(e))}</code>", parse_mode="HTML")
+
+
+@dev_router.message(Command("nc_kind_test"))
+async def cmd_nc_kind_test(message: Message):
+    """/nc_kind_test — live check of the Notification Center switch (WP-568 F19 E4b).
+
+    Needs no scheduler: shows the center's answer for the pilot nudge kinds as the bot
+    sees it, then sends one sample nudge with the real "Don't send these" button.
+    """
+    if not _is_developer(message.chat.id):
+        return
+    from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+    from core.nc_preferences import PILOT_KINDS, decide, load_center, mute_callback
+    from i18n import t
+
+    if load_center() is None:
+        await message.answer("NC_KIND_STATE_ENABLED выключен или настройка центра неполная — проверка не идёт.")
+        return
+    lines = []
+    for kind in sorted(PILOT_KINDS):
+        try:
+            lines.append(f"{kind}: {await decide(message.chat.id, kind)}")
+        except Exception as e:
+            logger.error("[Dev] /nc_kind_test decide failed kind=%s: %s: %s", kind, type(e).__name__, e)
+            lines.append(f"{kind}: ошибка {type(e).__name__}")
+    await message.answer("Ответ центра для этого чата (allow — присылать, suppress — не присылать):\n" + "\n".join(lines))
+    kind = "practice_rhythm"
+    button = InlineKeyboardButton(text=t("notification_center.mute_kind", "ru"), callback_data=mute_callback(kind))
+    await message.answer(
+        "Проверочная подсказка вида «Ритм практики». Нажми кнопку, затем снова /nc_kind_test: вид должен стать suppress.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[button]]),
+    )
 
 
 @dev_router.message(Command("ory_test"))
