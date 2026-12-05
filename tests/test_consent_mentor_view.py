@@ -30,9 +30,12 @@ class _FakeConn:
         self.executed: list[tuple[str, tuple]] = []
         self.rows = rows or []
         self.reader_ready = reader_ready
+        self.in_tx = False
+        self.probe_in_tx: list[bool] = []
 
     async def fetchval(self, sql, *args):
         assert "hiddenByParticipant" in sql
+        self.probe_in_tx.append(self.in_tx)
         return self.reader_ready
 
     async def execute(self, sql, *args):
@@ -47,9 +50,11 @@ class _FakeConn:
 
         class _Tx:
             async def __aenter__(self):
+                conn.in_tx = True
                 return conn
 
             async def __aexit__(self, *exc):
+                conn.in_tx = False
                 return False
 
         return _Tx()
@@ -99,6 +104,7 @@ async def test_refusal_closes_open_rows_and_always_leaves_a_refusal_row(fake_lea
     assert "ON CONFLICT (account_id, scope, consent_version) DO NOTHING" in insert[0]
     assert insert[1] == (ACCOUNT, "mentor_stream_view", "v1.0")
     consent._post_consent_event.assert_called_once_with(ACCOUNT, "mentor_stream_view", False, "v1.0")
+    assert conn.probe_in_tx == [True]  # the part G probe runs in the write's transaction
 
 
 @pytest.mark.asyncio
@@ -179,7 +185,9 @@ async def test_screen_offers_the_exact_hide_text_and_does_not_write(monkeypatch)
     write.assert_not_awaited()
     text = callback.message.answer.await_args.args[0]
     button = callback.message.answer.await_args.kwargs["reply_markup"].inline_keyboard[0][0]
-    assert button.text.endswith("Не показывать наставнику потока мои данные (ступень, самооценку, активность, Чек-лист)")
+    assert button.text.endswith("Не показывать мои данные наставнику потока")
+    assert len(button.text.encode("utf-8")) <= 100  # short enough not to be cut on a phone
+    assert "Чек-лист" in text and "характеристики" in text  # the full list is in the screen text
     assert button.callback_data == handler.MENTOR_VIEW_HIDE
     assert "самооценку наставники не видят" in text  # the earlier narrow refusal is named, not converted
 
@@ -255,3 +263,26 @@ async def test_screen_refresh_failure_after_write_says_it_was_written(monkeypatc
 
     write.assert_awaited_once_with(ACCOUNT, shown=True)
     assert callback.message.answer.await_args.args[0].startswith("Записано, не удалось обновить экран")
+
+
+@pytest.mark.asyncio
+async def test_screen_state_read_failure_never_shows_a_state(monkeypatch):
+    import handlers.consent as handler
+
+    monkeypatch.setattr(handler, "resolve_ory_id_from_chat", AsyncMock(return_value=ACCOUNT))
+    monkeypatch.setattr(handler, "get_mentor_view_state", AsyncMock(side_effect=RuntimeError("db down")))
+
+    callback = _callback(handler.MENTOR_VIEW_SCREEN)
+    await handler.on_mentor_view(callback)
+
+    texts = [c.args[0] for c in callback.message.answer.await_args_list]
+    assert texts == ["Не удалось прочитать состояние, откройте /consent позже."]
+    assert all("включён" not in t and "отключён" not in t for t in texts)
+
+
+def test_screen_text_makes_no_deletion_promise():
+    import handlers.consent as handler
+
+    for hidden in (True, False):
+        text = handler._mentor_view_text({"hidden": hidden, "self_assessment_hidden": False})
+        assert "удален" not in text and "остаются у тебя" not in text

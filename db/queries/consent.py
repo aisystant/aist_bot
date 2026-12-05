@@ -452,9 +452,10 @@ async def set_mentor_stream_view(account_id: str, shown: bool) -> None:
     from db.connection import get_learning_pool
     pool = await get_learning_pool()
     async with pool.acquire() as conn:
-        if not shown and not await _stream_view_reader_ready(conn):
-            raise StreamViewNotEnabled()
         async with conn.transaction():
+            # The probe answers for the same transaction the write lands in; raising rolls it back.
+            if not shown and not await _stream_view_reader_ready(conn):
+                raise StreamViewNotEnabled()
             if shown:
                 await conn.execute(
                     """

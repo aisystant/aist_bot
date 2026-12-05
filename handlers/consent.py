@@ -183,12 +183,14 @@ def _status_keyboard(consent, text_analysis: bool = False) -> InlineKeyboardMark
 MENTOR_VIEW_SCREEN = "consent_mentor_view"
 MENTOR_VIEW_HIDE = "consent_mentor_view_off"
 MENTOR_VIEW_SHOW = "consent_mentor_view_on"
-MENTOR_VIEW_HIDE_BUTTON = "Не показывать наставнику потока мои данные (ступень, самооценку, активность, Чек-лист)"
+# Short labels: Telegram cuts long inline-button text on phones; the full list is in the screen text.
+MENTOR_VIEW_HIDE_BUTTON = "Не показывать мои данные наставнику потока"
 MENTOR_VIEW_SHOW_BUTTON = "Показывать наставнику потока мои данные"
 
 
 MENTOR_VIEW_NOT_ENABLED = "Переключатель ещё не включён, попробуйте позже."
 MENTOR_VIEW_SCREEN_FAILED = "Записано, не удалось обновить экран. Открой /consent ещё раз."
+MENTOR_VIEW_STATE_FAILED = "Не удалось прочитать состояние, откройте /consent позже."
 # What the switch hides today (WP-578 Ф29 review H2): platform data only, not the stream chat.
 _MENTOR_VIEW_DATA = "ступень, самооценку, Чек-лист, характеристики, баллы и активность на платформе"
 
@@ -199,8 +201,7 @@ def _mentor_view_text(state) -> str:
             "<b>Показ наставнику потока — отключён</b>\n\n"
             f"Наставники твоего потока не видят твои данные с платформы: {_MENTOR_VIEW_DATA}. "
             "В списке потока ты остаёшься с пометкой, что данные скрыты. "
-            "Переписку в чате потока этот переключатель не скрывает. "
-            "Сами записи остаются у тебя до удаления аккаунта."
+            "Переписку в чате потока этот переключатель не скрывает."
         )
     else:
         text = (
@@ -1025,8 +1026,13 @@ async def on_mentor_view(callback: CallbackQuery):
         await callback.message.answer("Аккаунт не привязан — попробуй /link.")
         return
     if callback.data == MENTOR_VIEW_SCREEN:
-        state = await get_mentor_view_state(account_id)
-        await callback.message.answer(_mentor_view_text(state), parse_mode="HTML", reply_markup=_mentor_view_keyboard(state))
+        # Never render a state that was not read: a failed read must not show «включён».
+        try:
+            state = await get_mentor_view_state(account_id)
+            await callback.message.answer(_mentor_view_text(state), parse_mode="HTML", reply_markup=_mentor_view_keyboard(state))
+        except Exception as exc:
+            logger.warning("[consent_mentor_view] state read failed: %s", type(exc).__name__)
+            await callback.message.answer(MENTOR_VIEW_STATE_FAILED)
         return
     try:
         await set_mentor_stream_view(account_id, shown=callback.data == MENTOR_VIEW_SHOW)
