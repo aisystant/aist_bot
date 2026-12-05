@@ -22,7 +22,7 @@ from typing import Optional
 
 from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton, LabeledPrice
 
-from core.learner_stage import learner_stage, load_self_assessment, stage_text
+from core.learner_stage import learner_stage, load_stage_sources, stage_text
 from core.qualification import degree_from_profile, qualified_level
 from states.base import BaseState
 from states.common import time_zone_settings as tz_screen
@@ -1382,10 +1382,10 @@ class SettingsState(BaseState):
                 derived = (profile.get('_derived') or profile.get('3_derived')) or {}
                 degree = degree_from_profile(profile)
                 lines.append(f"🎓 {t('twin.degree_label', lang)}: *{degree['level'] if degree else t('twin.not_set_m', lang)}*")
-                # Stage: one order of sources for every screen (core/learner_stage.py, WP-417 Ф8 1A)
+                # Stage: one order of sources for every screen (core/learner_stage.py: platform first, WP-602 Ф14.1)
                 if not qualified_level(degree):
-                    self_assessment = await load_self_assessment(derived, degree, chat_id)
-                    stage_info = learner_stage(derived, degree, self_assessment, datetime.now(timezone.utc))
+                    stage_sources = await load_stage_sources(derived, degree, chat_id)
+                    stage_info = learner_stage(derived, degree, stage_sources, datetime.now(timezone.utc))
                     stage = stage_text(stage_info, lang) if stage_info else t('twin.not_set_m', lang)
                     lines.append(f"📊 {t('twin.stage_label', lang)}: *{stage}*")
 

@@ -19,7 +19,7 @@ from typing import Optional
 
 from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
 
-from core.learner_stage import learner_stage, load_self_assessment, stage_text
+from core.learner_stage import learner_stage, load_stage_sources, stage_text
 from core.qualification import degree_from_profile
 from states.base import BaseState
 from i18n import t
@@ -590,9 +590,9 @@ class MyDataState(BaseState):
             degree = degree_from_profile(profile)
             if degree:
                 result['Степень квалификации'] = degree['level']
-            # Stage: one order of sources for every screen (core/learner_stage.py, WP-417 Ф8 1A)
-            self_assessment = await load_self_assessment(derived, degree, chat_id)
-            stage_info = learner_stage(derived, degree, self_assessment, datetime.now(timezone.utc))
+            # Stage: one order of sources for every screen (core/learner_stage.py: platform first, WP-602 Ф14.1)
+            stage_sources = await load_stage_sources(derived, degree, chat_id)
+            stage_info = learner_stage(derived, degree, stage_sources, datetime.now(timezone.utc))
             if stage_info:
                 result['Ступень ученика'] = stage_text(stage_info, 'ru')
             indicators = profile.get('indicators', {})
