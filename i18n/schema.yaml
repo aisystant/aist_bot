@@ -4527,6 +4527,39 @@ plans:
   repo_not_selected:
     ru: "Выберите репозиторий стратега."
     en: "Select a strategist repository."
+  need_signin:
+    ru: "Чтобы видеть планы, войди в платформу: /connect"
+    en: "To see your plans, sign in to the platform: /connect"
+  need_subscription:
+    ru: "Планы из твоего репозитория доступны с подпиской платформы."
+    en: "Plans from your repository are available with a platform subscription."
+  repo_not_found:
+    ru: "Не нашёл репозиторий стратега среди подключённых к платформе. Подключи его в личном пространстве IWE."
+    en: "No strategist repository among the sources connected to the platform. Connect it in your IWE space."
+  repo_ambiguous:
+    ru: "Репозиторий стратега нашёлся в нескольких подключённых источниках: {sources}. Оставь подключённым один."
+    en: "The strategist repository was found in several connected sources: {sources}. Keep one connected."
+  not_found_day_date:
+    ru: "Плана дня на {date} нет."
+    en: "No day plan for {date}."
+  unavailable:
+    ru: "Не удалось получить план, попробуй позже."
+    en: "Could not get the plan, try again later."
+  tz_unset_latest:
+    ru: "Часовой пояс не указан — показываю самый поздний по дате план: {date}. Укажи пояс в настройках, чтобы видеть план на свой сегодняшний день."
+    en: "Time zone not set — showing the latest plan by date: {date}. Set your time zone in settings to see the plan for your own today."
+  tz_unset_future:
+    ru: "Этот план на {date} — возможно, на будущий день."
+    en: "This plan for {date} may be for a future day."
+  day_closed:
+    ru: "День закрыт, план в архиве."
+    en: "The day is closed, the plan is in the archive."
+  repo_access:
+    ru: "GitHub не дал платформе прочитать твой репозиторий стратега. Переподключи репозиторий в личном пространстве IWE."
+    en: "GitHub did not let the platform read your strategist repository. Reconnect the repository in your IWE space."
+  truncated:
+    ru: "План длинный — показано начало, полностью он в твоём репозитории."
+    en: "The plan is long — showing the beginning; the full plan is in your repository."
 
 # -----------------------------------------------------------------------------
 # Выбор режима

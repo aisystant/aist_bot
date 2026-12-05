@@ -65,6 +65,16 @@ WP_LIST_NOT_FOUND = "not_found"
 WP_LIST_AMBIGUOUS = "ambiguous_source"
 WP_LIST_UNAVAILABLE = "unavailable"
 
+# Outcomes of personal_day_plan / personal_week_plan (WP-262 F4): the plan screens give each its own text.
+PLAN_OK = "ok"
+PLAN_NO_SIGNIN = "no_signin"              # no platform pass, or the pass was refused/expired
+PLAN_NO_SUBSCRIPTION = "no_subscription"  # signed in, but no subscription or too low a tier
+PLAN_REPO_NOT_FOUND = "repo_not_found"    # no connected source holds the governance registry
+PLAN_REPO_ACCESS = "repo_access"          # signed in, but GitHub refused the repository or it is not connected
+PLAN_AMBIGUOUS = "ambiguous_source"       # more than one connected source holds it
+PLAN_MISSING = "missing"                  # governance repository found, the plan is not there
+PLAN_UNAVAILABLE = "unavailable"          # gateway down, timeout or an unexpected answer
+
 # Outcomes of the person's time zone in the platform profile (WP-262 F12).
 TIME_ZONE_SET = "set"
 TIME_ZONE_UNSET = "unset"
@@ -106,6 +116,42 @@ def _wp_list_error_outcome(result: dict) -> str:
         return WP_LIST_NOT_FOUND
     logger.warning(f"Gateway: personal_wp_list isError, code={code or body_error}")
     return WP_LIST_UNAVAILABLE
+
+
+_REPO_ACCESS_ERRORS = frozenset({"dependency_access_denied", "github_not_connected"})
+
+
+def _plan_error_outcome(tool_name: str, result: dict) -> tuple:
+    """Classify an isError result of personal_day_plan / personal_week_plan.
+
+    knowledge-mcp answers not_found both when no source holds the governance registry (body
+    carries `sources`) and when the repository has no such plan (no `sources`)."""
+    text = next(
+        (item.get("text") or "" for item in result.get("content", [])
+         if isinstance(item, dict) and item.get("type") == "text"),
+        "",
+    )
+    try:
+        body = json.loads(text)
+    except (TypeError, ValueError):
+        body = None
+    body = body if isinstance(body, dict) else {}
+    body_error = body.get("error")
+    code = result.get("error_code")
+    # knowledge-mcp read failures: the person is signed in, the repository access is the blocker
+    # (read-failure.ts maps dependency_access_denied to error_code "auth").
+    if body_error in _REPO_ACCESS_ERRORS:
+        return PLAN_REPO_ACCESS, body
+    if code == "auth":
+        return PLAN_NO_SIGNIN, body
+    if any(marker in text for marker in _ACCESS_REFUSAL_MARKERS):
+        return PLAN_NO_SUBSCRIPTION, body
+    if body_error == "source_ambiguous":
+        return PLAN_AMBIGUOUS, body
+    if code == "not_found" or body_error == "not_found":
+        return (PLAN_REPO_NOT_FOUND if "sources" in body else PLAN_MISSING), body
+    logger.warning(f"Gateway: {tool_name} isError, code={code or body_error}")
+    return PLAN_UNAVAILABLE, body
 
 
 def _time_zone_refusal(result: dict) -> str:
@@ -999,6 +1045,40 @@ class GatewayMCPClient:
             logger.warning("Gateway: personal_wp_list returned no rows list")
             return WP_LIST_UNAVAILABLE, []
         return WP_LIST_OK, [row for row in rows if isinstance(row, dict)]
+
+    async def _personal_plan(self, tool_name: str, arguments: dict, telegram_user_id: int,
+                             timeout: int) -> tuple:
+        """(outcome, payload) of a live plan read through the platform (WP-262 F4)."""
+        result = await self._call(tool_name, arguments, telegram_user_id, timeout=timeout, best_effort=True)
+        if result is None:
+            code = _last_call_error.get()
+            if code == "no_subscription":
+                return PLAN_NO_SUBSCRIPTION, {}
+            return (PLAN_NO_SIGNIN if code in _NO_PASS_ERRORS else PLAN_UNAVAILABLE), {}
+        if result.get("isError"):
+            return _plan_error_outcome(tool_name, result)
+        parsed = self._parse_text_content(result)
+        if not isinstance(parsed, dict) or not isinstance(parsed.get("content"), str):
+            logger.warning(f"Gateway: {tool_name} returned no content")
+            return PLAN_UNAVAILABLE, {}
+        return PLAN_OK, parsed
+
+    async def personal_day_plan(self, telegram_user_id: int, date: Optional[str] = None,
+                                timeout: int = 10) -> tuple:
+        """The person's day plan read live by the platform (gateway tool personal_day_plan):
+        the plan of `date` (YYYY-MM-DD, the person's own day), or the latest one without it.
+        The platform finds the governance repository and knows where plans live (current/ or
+        the archive once the day is closed); the bot never reads GitHub for it.
+        Returns (PLAN_*, payload); payload of PLAN_OK has content, date, day_closed, today_utc."""
+        arguments = {"date": date} if date else {}
+        return await self._personal_plan("personal_day_plan", arguments, telegram_user_id, timeout)
+
+    async def personal_week_plan(self, telegram_user_id: int, kind: str = "plan",
+                                 timeout: int = 10) -> tuple:
+        """The person's latest week plan (kind="plan") or week report (kind="report") read
+        live by the platform (gateway tool personal_week_plan, knowledge-mcp week_plan).
+        Returns (PLAN_*, payload); payload of PLAN_OK has content, week, week_start, archived."""
+        return await self._personal_plan("personal_week_plan", {"kind": kind}, telegram_user_id, timeout)
 
     async def person_time_zone(self, telegram_user_id: int) -> tuple:
         """The person's own IANA zone from the platform profile (gateway tool person_time_zone,
