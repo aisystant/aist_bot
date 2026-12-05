@@ -49,12 +49,13 @@ jobs:
           fi
           # Every commit of the release is asked for the pull requests it belongs
           # to, so merge, squash and rebase merges are all found. Only merged
-          # pull requests count.
+          # pull requests count. A failed lookup exits the loop with 1, and
+          # pipefail (set above) makes the whole step fail: no silent gaps.
           shas=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/compare/${PREVIOUS}...${SHA}" \
             --jq '.commits[].sha')
           numbers=$(for c in $shas; do
               gh api "repos/${GITHUB_REPOSITORY}/commits/${c}/pulls" \
-                --jq '.[] | select(.merged_at != null) | .number'
+                --jq '.[] | select(.merged_at != null) | .number' || exit 1
             done | sort -un)
           {
             echo "## Release contents"

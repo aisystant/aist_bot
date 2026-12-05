@@ -2,18 +2,20 @@ name: Release guard status
 
 # WP-562 F11, layer 1 of the guard protection (pilot decision 05.12.2026).
 #
-# Puts the commit status "release-guard/pinned" on a pilot commit BEFORE it can
-# be released. Statuses belong to the commit, not to a branch, and a release is
-# a fast-forward that keeps the commit id, so the status written here is the one
-# the production branch rule sees when the release app moves new-architecture.
-# With "release-guard/pinned" required on new-architecture (source: GitHub
-# Actions), a stolen release-app key cannot move production past the guard.
+# Puts the commit status "release-guard/pinned" on a pilot push tip BEFORE it
+# can be released. Statuses belong to the commit, not to a branch, and a release
+# is a fast-forward that keeps the commit id, so the status written here is the
+# one the production branch rule sees when the release app moves new-architecture.
+# What a required "release-guard/pinned" proves: the commit is in pilot, its
+# smoke run passed and the pinned guard accepted it (pinned release files intact,
+# legacy cutover off). It does not prove who wrote the commit: anyone who can
+# push to pilot (today including the release app) can get a genuine status.
 #
-# Trust: workflow_run and workflow_dispatch always execute this file from the
-# default branch (new-architecture = already released code), never the copy in
-# the pilot commit under test. The guard itself comes from the protected tag
-# wp562-guard-v1, exactly as in release-promote.yml. No code of the candidate
-# is executed.
+# Trust: workflow_run executes this file from the default branch
+# (new-architecture = already released code). workflow_dispatch runs the file of
+# the chosen ref, so the job only runs on new-architecture, as in
+# release-promote.yml. The guard itself comes from the protected tag
+# wp562-guard-v1. No code of the candidate is executed.
 #
 # Order of enabling (peer session 2026-12-05-06): merge into pilot → release →
 # wait until a new pilot commit carries the status → only then add the status
@@ -43,9 +45,10 @@ jobs:
   guard:
     name: release-guard-status
     if: >-
-      github.event_name == 'workflow_dispatch'
-      || (github.event.workflow_run.event == 'push'
-          && github.event.workflow_run.head_repository.full_name == github.repository)
+      github.ref == 'refs/heads/new-architecture'
+      && (github.event_name == 'workflow_dispatch'
+          || (github.event.workflow_run.event == 'push'
+              && github.event.workflow_run.head_repository.full_name == github.repository))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -79,6 +82,7 @@ jobs:
           echo "sha=$requested" >> "$GITHUB_OUTPUT"
 
       - name: Pilot smoke run for this commit succeeded
+        id: smoke
         if: github.event_name == 'workflow_run'
         env:
           CONCLUSION: ${{ github.event.workflow_run.conclusion }}
@@ -115,11 +119,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ steps.target.outputs.sha }}
           GUARD: ${{ steps.guard.outcome }}
+          SMOKE: ${{ steps.smoke.outcome }}
         run: |
           set -euo pipefail
           if [ "$GUARD" = success ]; then
             state=success
             description="Pinned guard wp562-guard-v1 accepted this commit"
+          elif [ "$SMOKE" = failure ]; then
+            state=failure
+            description="Pilot smoke run did not succeed; guard not run"
           else
             state=failure
             description="Pinned guard did not accept this commit (guard step: ${GUARD})"
