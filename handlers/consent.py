@@ -33,6 +33,9 @@ from db.queries.consent import (
     count_practice_events_30d,
     get_consent_grant,
     set_consent_grant,
+    get_mentor_view_state,
+    set_mentor_stream_view,
+    StreamViewNotEnabled,
 )
 from clients.gateway_mcp import gateway_mcp
 from clients.ory_oauth import ory_oauth
@@ -170,7 +173,53 @@ def _status_keyboard(consent, text_analysis: bool = False) -> InlineKeyboardMark
     else:
         rows.append([InlineKeyboardButton(text="🧠 Включить анализ текстов", callback_data="consent_text_analysis_on")])
 
+    # WP-578 Ф29: показ наставнику потока — свой экран (состояние читается там, не здесь).
+    rows.append([InlineKeyboardButton(text="👁 Показ наставнику потока", callback_data=MENTOR_VIEW_SCREEN)])
+
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+# WP-578 Ф29 (решение пилота 04.12, вариант Б′): один переключатель показа наставнику потока.
+MENTOR_VIEW_SCREEN = "consent_mentor_view"
+MENTOR_VIEW_HIDE = "consent_mentor_view_off"
+MENTOR_VIEW_SHOW = "consent_mentor_view_on"
+# Short labels: Telegram cuts long inline-button text on phones; the full list is in the screen text.
+MENTOR_VIEW_HIDE_BUTTON = "Не показывать мои данные наставнику потока"
+MENTOR_VIEW_SHOW_BUTTON = "Показывать наставнику потока мои данные"
+
+
+MENTOR_VIEW_NOT_ENABLED = "Переключатель ещё не включён, попробуйте позже."
+MENTOR_VIEW_SCREEN_FAILED = "Записано, не удалось обновить экран. Открой /consent ещё раз."
+MENTOR_VIEW_STATE_FAILED = "Не удалось прочитать состояние, откройте /consent позже."
+# What the switch hides today (WP-578 Ф29 review H2): platform data only, not the stream chat.
+_MENTOR_VIEW_DATA = "ступень, самооценку, Чек-лист, характеристики, баллы и активность на платформе"
+
+
+def _mentor_view_text(state) -> str:
+    if state["hidden"]:
+        text = (
+            "<b>Показ наставнику потока — отключён</b>\n\n"
+            f"Наставники твоего потока не видят твои данные с платформы: {_MENTOR_VIEW_DATA}. "
+            "В списке потока ты остаёшься с пометкой, что данные скрыты. "
+            "Переписку в чате потока этот переключатель не скрывает."
+        )
+    else:
+        text = (
+            "<b>Показ наставнику потока — включён</b>\n\n"
+            f"Наставники твоего потока видят твои данные с платформы: {_MENTOR_VIEW_DATA}. "
+            "Участие в чате потока считается согласием на это. Отключить можно в любой момент."
+        )
+        if state["self_assessment_hidden"]:
+            text += "\n\nРаньше ты отключил показ самооценки: это отключение действует как прежде, самооценку наставники не видят."
+    return text
+
+
+def _mentor_view_keyboard(state) -> InlineKeyboardMarkup:
+    if state["hidden"]:
+        button = InlineKeyboardButton(text="👁 " + MENTOR_VIEW_SHOW_BUTTON, callback_data=MENTOR_VIEW_SHOW)
+    else:
+        button = InlineKeyboardButton(text="🙈 " + MENTOR_VIEW_HIDE_BUTTON, callback_data=MENTOR_VIEW_HIDE)
+    return InlineKeyboardMarkup(inline_keyboard=[[button]])
 
 
 async def _resolve_account(chat_id: int) -> tuple[dict | None, str | None]:
@@ -966,3 +1015,39 @@ async def on_text_analysis_off(callback: CallbackQuery):
         )
     except Exception as exc:
         logger.warning("[consent_text_analysis_off] edit_text failed: %s", exc)
+
+
+@consent_router.callback_query(F.data.in_({MENTOR_VIEW_SCREEN, MENTOR_VIEW_HIDE, MENTOR_VIEW_SHOW}))
+async def on_mentor_view(callback: CallbackQuery):
+    """WP-578 Ф29: экран и переключатель «показ наставнику потока» (область mentor_stream_view)."""
+    await callback.answer()
+    account_id = await resolve_ory_id_from_chat(callback.from_user.id)
+    if not account_id:
+        await callback.message.answer("Аккаунт не привязан — попробуй /link.")
+        return
+    if callback.data == MENTOR_VIEW_SCREEN:
+        # Never render a state that was not read: a failed read must not show «включён».
+        try:
+            state = await get_mentor_view_state(account_id)
+            await callback.message.answer(_mentor_view_text(state), parse_mode="HTML", reply_markup=_mentor_view_keyboard(state))
+        except Exception as exc:
+            logger.warning("[consent_mentor_view] state read failed: %s", type(exc).__name__)
+            await callback.message.answer(MENTOR_VIEW_STATE_FAILED)
+        return
+    try:
+        await set_mentor_stream_view(account_id, shown=callback.data == MENTOR_VIEW_SHOW)
+    except StreamViewNotEnabled:
+        logger.info("[consent_mentor_view] refusal before the reader is ready: nothing written")
+        await callback.message.answer(MENTOR_VIEW_NOT_ENABLED)
+        return
+    except Exception as exc:
+        # No account id in the log: the scope and the error type are enough to investigate.
+        logger.error("[consent_mentor_view] write failed: %s", type(exc).__name__)
+        await callback.message.answer("Ошибка записи. Попробуй /consent ещё раз.")
+        return
+    try:
+        state = await get_mentor_view_state(account_id)
+        await callback.message.edit_text(_mentor_view_text(state), parse_mode="HTML", reply_markup=_mentor_view_keyboard(state))
+    except Exception as exc:
+        logger.warning("[consent_mentor_view] screen refresh failed after the write: %s", type(exc).__name__)
+        await callback.message.answer(MENTOR_VIEW_SCREEN_FAILED)
