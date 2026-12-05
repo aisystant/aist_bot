@@ -185,8 +185,11 @@ async def test_screen_offers_the_exact_hide_text_and_does_not_write(monkeypatch)
     write.assert_not_awaited()
     text = callback.message.answer.await_args.args[0]
     button = callback.message.answer.await_args.kwargs["reply_markup"].inline_keyboard[0][0]
-    assert button.text.endswith("Не показывать мои данные наставнику потока")
-    assert len(button.text.encode("utf-8")) <= 100  # short enough not to be cut on a phone
+    assert button.text.endswith("Скрыть мои данные от наставника")
+    # The 45-character label «…наставнику потока» was cut on phones (live check 05.12); both stay short.
+    for label in (button.text, "👁 " + handler.MENTOR_VIEW_SHOW_BUTTON):
+        assert len(label) <= 36, label
+        assert len(label.encode("utf-8")) <= 70, label
     assert "Чек-лист" in text and "характеристики" in text  # the full list is in the screen text
     assert button.callback_data == handler.MENTOR_VIEW_HIDE
     assert "самооценку наставники не видят" in text  # the earlier narrow refusal is named, not converted
