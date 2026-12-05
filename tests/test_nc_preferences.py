@@ -369,3 +369,47 @@ async def test_send_time_check_stops_a_queued_row(monkeypatch):
     assert await ns._deliver_row_unguarded(object(), row, deliver) == "suppressed"
     assert statuses == [(7, "suppressed", "kind_disabled")]
     deliver.assert_not_awaited()
+
+
+async def test_dev_check_command_shows_center_answers_and_sends_the_real_button(monkeypatch):
+    from handlers import dev
+
+    monkeypatch.setenv("DEVELOPER_CHAT_ID", str(CHAT))
+    monkeypatch.setattr(ncp, "load_center", lambda: object())
+    answers = {"engagement_reactivation": "allow", "practice_rhythm": "suppress", "recognition_progress": "allow"}
+
+    async def decide(_chat, kind, center=None):
+        return answers[kind]
+
+    monkeypatch.setattr(ncp, "decide", decide)
+    sent = []
+
+    async def answer(text, **kwargs):
+        sent.append((text, kwargs))
+
+    message = SimpleNamespace(chat=SimpleNamespace(id=CHAT), answer=answer)
+    await dev.cmd_nc_kind_test(message)
+    assert "practice_rhythm: suppress" in sent[0][0] and "engagement_reactivation: allow" in sent[0][0]
+    button = sent[1][1]["reply_markup"].inline_keyboard[0][0]
+    assert button.callback_data == "ncm:practice_rhythm" and button.text
+
+    sent.clear()
+    await dev.cmd_nc_kind_test(SimpleNamespace(chat=SimpleNamespace(id=CHAT + 1), answer=answer))
+    assert sent == []  # not a developer: no reply, as for every developer command
+
+
+async def test_nudge_test_error_text_cannot_break_the_telegram_message(monkeypatch):
+    from handlers import dev
+
+    monkeypatch.setenv("DEVELOPER_CHAT_ID", str(CHAT))
+    import core.scheduler as scheduler
+
+    monkeypatch.setattr(scheduler, "send_engagement_nudges",
+                        AsyncMock(side_effect=TypeError("Token is invalid! It must be 'str' type instead of <class 'NoneType'> type.")))
+    sent = []
+
+    async def answer(text, **kwargs):
+        sent.append(text)
+
+    await dev.cmd_nudge_test(SimpleNamespace(chat=SimpleNamespace(id=CHAT), answer=answer))
+    assert "&lt;class &#x27;NoneType&#x27;&gt;" in sent[-1] and "<class" not in sent[-1]
