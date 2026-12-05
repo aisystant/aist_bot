@@ -1,0 +1,151 @@
+name: Release guard status
+
+# WP-562 F11, layer 1 of the guard protection (pilot decision 05.12.2026).
+#
+# Puts the commit status "release-guard/pinned" on a pilot push tip BEFORE it
+# can be released. Statuses belong to the commit, not to a branch, and a release
+# is a fast-forward that keeps the commit id, so the status written here is the
+# one the production branch rule sees when the release app moves new-architecture.
+# What a required "release-guard/pinned" proves: the commit is in pilot, its
+# smoke run passed and the pinned guard accepted it (pinned release files intact,
+# legacy cutover off). It does not prove who wrote the commit: anyone who can
+# push to pilot (today including the release app) can get a genuine status.
+#
+# Trust: workflow_run executes this file from the default branch
+# (new-architecture = already released code). workflow_dispatch runs the file of
+# the chosen ref, so the job only runs on new-architecture, as in
+# release-promote.yml. The guard itself comes from the protected tag
+# wp562-guard-v1. No code of the candidate is executed.
+#
+# Order of enabling (peer session 2026-12-05-06): merge into pilot → release →
+# wait until a new pilot commit carries the status → only then add the status
+# to the required checks of new-architecture. Before that the rule would block
+# every release on a missing status.
+
+on:
+  workflow_run:
+    workflows: ["Smoke Tests (L1+L2)"]
+    types: [completed]
+    branches: [pilot]
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: 'Pilot commit to check (hex SHA); for commits pushed before this workflow existed'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-guard-status-${{ github.event.workflow_run.head_sha || inputs.sha }}
+  cancel-in-progress: false
+
+jobs:
+  guard:
+    name: release-guard-status
+    if: >-
+      github.ref == 'refs/heads/new-architecture'
+      && (github.event_name == 'workflow_dispatch'
+          || (github.event.workflow_run.event == 'push'
+              && github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      statuses: write
+    steps:
+      - name: Check out trusted default branch
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: new-architecture
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - name: Resolve the pilot commit
+        id: target
+        env:
+          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+          INPUT_SHA: ${{ inputs.sha }}
+        run: |
+          set -euo pipefail
+          requested="${RUN_SHA:-$INPUT_SHA}"
+          if [[ ! "$requested" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::A full 40-character hex SHA is required, got: ${requested}"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$requested" origin/pilot; then
+            echo "::error::${requested} is not in pilot."
+            exit 1
+          fi
+          echo "sha=$requested" >> "$GITHUB_OUTPUT"
+
+      - name: Pilot smoke run for this commit succeeded
+        id: smoke
+        if: github.event_name == 'workflow_run'
+        env:
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+        run: |
+          if [ "$CONCLUSION" != success ]; then
+            echo "::error::Smoke Tests (L1+L2) on pilot concluded: ${CONCLUSION}"
+            exit 1
+          fi
+
+      - name: Pinned contour gate for the commit
+        id: guard
+        env:
+          SHA: ${{ steps.target.outputs.sha }}
+          PINNED_GUARD_REF: refs/tags/wp562-guard-v1
+          PINNED_GUARD_PATH: scripts/release_control_import_guard.py
+        run: |
+          set -euo pipefail
+          guard_file=$(mktemp)
+          trap 'rm -f "${guard_file}"' EXIT
+          git show "${PINNED_GUARD_REF}:${PINNED_GUARD_PATH}" > "${guard_file}"
+          python3 "${guard_file}" \
+            --branch new-architecture \
+            --repo-root . \
+            --commit "${SHA}"
+
+      # The only success path is the guard step above. Any other outcome for a
+      # resolved pilot commit (smoke failed, guard refused, runner error) writes
+      # failure, so the reason is visible on the commit. An input that is not a
+      # pilot commit gets no status at all; a missing status still blocks a
+      # release (fail closed).
+      - name: Write the commit status
+        if: always() && steps.target.outputs.sha != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.target.outputs.sha }}
+          GUARD: ${{ steps.guard.outcome }}
+          SMOKE: ${{ steps.smoke.outcome }}
+        run: |
+          set -euo pipefail
+          if [ "$GUARD" = success ]; then
+            state=success
+            description="Pinned guard wp562-guard-v1 accepted this commit"
+          elif [ "$SMOKE" = failure ]; then
+            state=failure
+            description="Pilot smoke run did not succeed; guard not run"
+          else
+            state=failure
+            description="Pinned guard did not accept this commit (guard step: ${GUARD})"
+          fi
+          # A transient API error must not leave the commit without a status:
+          # three attempts, then the job fails loudly.
+          for attempt in 1 2 3; do
+            if gh api -X POST "repos/${GITHUB_REPOSITORY}/statuses/${SHA}" \
+              -f state="$state" \
+              -f context="release-guard/pinned" \
+              -f description="$description" \
+              -f target_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+              > /dev/null; then
+              echo "release-guard/pinned=${state} on ${SHA}"
+              exit 0
+            fi
+            echo "::warning::Status write attempt ${attempt} failed"
+            sleep $((attempt * 10))
+          done
+          echo "::error::Could not write release-guard/pinned on ${SHA}; rerun this workflow by dispatch with the SHA"
+          exit 1
