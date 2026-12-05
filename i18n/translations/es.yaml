@@ -1171,6 +1171,7 @@ twin:
   stage_self_assessed: "autoevaluación del diagnóstico del {date}"
   stage_assigned_calculated: "asignada por el cálculo el {date}"
   stage_assigned_mentor: "asignada por un mentor el {date}"
+  stage_lms_transfer: "transferida desde el LMS el {date}"
   objective_label: "Objetivo de desarrollo"
   roles_label: "Roles"
   time_budget_label: "Presupuesto de tiempo"

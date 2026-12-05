@@ -1261,8 +1261,11 @@ class GatewayMCPClient:
 
         Returns {status, stage, as_of, assigned_by, missing, next_step} or None when the call
         failed or the person has no gateway token (reason — last_call_error).
+        Optional read: a short timeout and best effort, so a slow platform neither delays the
+        profile screen nor trips the circuit breaker for the other gateway tools.
         """
-        result = await self._call("learning_ctx_get_my_stage", {}, telegram_user_id=telegram_user_id)
+        result = await self._call("learning_ctx_get_my_stage", {}, telegram_user_id=telegram_user_id,
+                                  timeout=5, best_effort=True)
         return self._parse_text_content(result)
 
     async def request_equipment_upgrade(

@@ -4,7 +4,8 @@ Screens /twin, /me, «Мои данные» and the twin connection in settings 
 
 0. the platform's answer (learning-context-service get_my_stage, WP-602 Ф14.1, pilot 05.12.2026):
    the stage lives in one place, the stage journal, with its date and who assigned it — the
-   calculation or a mentor; without an assigned stage, the latest self-assessment (at most 4).
+   calculation or a mentor, or a stage transferred once from the LMS (shown as such, pilot
+   05.12, variant A); without a journal row, the latest self-assessment (at most 4).
    When the platform answers, it is the only source: «unknown» means no stage on the screen.
 1. without a platform answer (no gateway token, the call failed) — the previous order
    (WP-417 Ф8, pilot 18.11.2026, option 1A): the Profiler's nightly stage
@@ -37,6 +38,7 @@ _MOSCOW = ZoneInfo("Europe/Moscow")
 _ASSIGNED_LABELS = {
     "calculated": "twin.stage_assigned_calculated",
     "mentor": "twin.stage_assigned_mentor",
+    "lms_transfer": "twin.stage_lms_transfer",
 }
 _PLATFORM_STATUSES = {*_ASSIGNED_LABELS, "self_assessment", "unknown"}
 
