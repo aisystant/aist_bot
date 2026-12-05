@@ -41,6 +41,7 @@ from config import (
 logger = get_logger(__name__)
 
 _HTTP_STATUS_RE = re.compile(r"HTTP (\d{3})")
+_UUID_RE = re.compile(r"\b([0-9a-f]{8})-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b")
 _TITLE_MAX = 300  # club_publication.v1 maxLength
 
 
@@ -103,7 +104,11 @@ async def _enqueue(external_id: str, event_type: str, account_id: Optional[str],
             )
         return True
     except Exception as exc:
-        logger.warning(f"[PublisherEvents] enqueue failed {external_id}: {exc}")
+        # The queue-low key carries the author's platform account, and a driver
+        # error may echo the row: log the key with ids shortened and the error type only.
+        logger.warning(
+            "[PublisherEvents] enqueue failed %s (%s)", _UUID_RE.sub(r"\1…", external_id), type(exc).__name__
+        )
         return False
 
 
