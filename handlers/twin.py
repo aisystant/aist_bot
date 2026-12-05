@@ -17,7 +17,7 @@ from aiogram.types import (
 from aiogram.filters import Command
 
 from db.queries import get_intern
-from core.learner_stage import learner_stage, load_self_assessment, stage_text
+from core.learner_stage import StageSources, learner_stage, load_stage_sources, stage_text
 from core.qualification import degree_from_profile, qualified_level
 from handlers.dt_indicators import DTGroup
 from helpers.typing_indicator import keep_typing
@@ -75,16 +75,16 @@ def _lang(intern) -> str:
     return intern.get('language', 'ru') or 'ru'
 
 
-async def profile_self_assessment(profile: dict, chat_id: int):
-    """Self-assessment for _profile_text: read only when the stage line will need it."""
+async def profile_stage_sources(profile: dict, chat_id: int) -> StageSources:
+    """Stage sources for _profile_text: the platform's answer, else the self-assessment."""
     derived = (profile.get("_derived") or profile.get("3_derived")) or {}
-    return await load_self_assessment(derived, degree_from_profile(profile), chat_id)
+    return await load_stage_sources(derived, degree_from_profile(profile), chat_id)
 
 
-def _profile_text(profile: dict, lang: str, intern: dict = None, self_assessment: dict = None) -> str:
+def _profile_text(profile: dict, lang: str, intern: dict = None, stage_sources: StageSources = None) -> str:
     """Формирует compact dashboard профиля Digital Twin.
 
-    self_assessment: latest /diagnose self-assessment (core.learner_stage.load_self_assessment).
+    stage_sources: platform stage or self-assessment (core.learner_stage.load_stage_sources).
 
     Данные: 3_derived (calculated), 2_collected (raw), 1_declarative (bot sync), indicators (Aisystant).
     """
@@ -98,7 +98,7 @@ def _profile_text(profile: dict, lang: str, intern: dict = None, self_assessment
     # ── Stage: only inside «Ученик»; «Работник» and above have a qualification, no stage ──
     stage = None
     if not qualified_level(degree_record):
-        stage_info = learner_stage(derived, degree_record, self_assessment, datetime.now(timezone.utc))
+        stage_info = learner_stage(derived, degree_record, stage_sources, datetime.now(timezone.utc))
         stage = stage_text(stage_info, lang) if stage_info else t('twin.not_set', lang)
 
     # ── Agency index ──
@@ -407,8 +407,8 @@ async def cmd_twin(message: Message):
     ])
 
     try:
-        self_assessment = await profile_self_assessment(profile, telegram_user_id)
-        text = _profile_text(profile, lang, intern=intern, self_assessment=self_assessment)
+        stage_sources = await profile_stage_sources(profile, telegram_user_id)
+        text = _profile_text(profile, lang, intern=intern, stage_sources=stage_sources)
     except Exception as e:
         logger.error(f"[/twin] _profile_text raised for {telegram_user_id}: {type(e).__name__}: {e}", exc_info=True)
         await message.answer(t('twin.temporary_error', lang))
@@ -560,7 +560,7 @@ def _me_degree(engagement: dict, dt_profile: dict = None):
 
 
 def _build_me_dashboard(engagement: dict, intern: dict, lang: str,
-                        dt_profile: dict = None, self_assessment: dict = None) -> str:
+                        dt_profile: dict = None, stage_sources: StageSources = None) -> str:
     """Compact dashboard из 2_collected + 3_derived + DT profile."""
     name = (intern or {}).get('name', '') or 'Участник'
 
@@ -579,7 +579,7 @@ def _build_me_dashboard(engagement: dict, intern: dict, lang: str,
         lines.append(f"🎓 {t('twin.degree_label', lang)}: {_display_degree(degree_record['level'])}")
 
     # Stage: only inside «Ученик»; «Работник» and above have a qualification, no stage
-    stage_info = learner_stage(derived, degree_record, self_assessment, datetime.now(timezone.utc))
+    stage_info = learner_stage(derived, degree_record, stage_sources, datetime.now(timezone.utc))
     if stage_info:
         lines.append(f"⚡ {t('twin.stage_label', lang)}: {stage_text(stage_info, lang)}")
 
@@ -968,10 +968,10 @@ async def cmd_me(message: Message):
             engagement = await _fallback_engagement(telegram_user_id)
 
         if engagement:
-            self_assessment = await load_self_assessment(
+            stage_sources = await load_stage_sources(
                 engagement.get('_derived'), _me_degree(engagement, dt_profile), telegram_user_id)
             dashboard = _build_me_dashboard(engagement, intern, lang, dt_profile=dt_profile,
-                                            self_assessment=self_assessment)
+                                            stage_sources=stage_sources)
             keyboard = _build_me_keyboard(tier)
             try:
                 await message.answer(dashboard, parse_mode="Markdown", reply_markup=keyboard)
@@ -1085,8 +1085,8 @@ async def callback_twin_profile(callback: CallbackQuery):
 
     profile, reason = await gateway_mcp.get_user_profile_ex(telegram_user_id)
     if profile:
-        self_assessment = await profile_self_assessment(profile, telegram_user_id)
-        text = _profile_text(profile, lang, intern=intern, self_assessment=self_assessment)
+        stage_sources = await profile_stage_sources(profile, telegram_user_id)
+        text = _profile_text(profile, lang, intern=intern, stage_sources=stage_sources)
         try:
             await callback.message.answer(text, parse_mode="Markdown")
         except Exception as e:

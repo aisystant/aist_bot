@@ -1256,6 +1256,15 @@ class GatewayMCPClient:
         )
         return self._parse_text_content(result)
 
+    async def get_my_stage(self, telegram_user_id: int) -> Optional[dict]:
+        """The person's stage from the platform (WP-602 Ф14.1, learning-context-service get_my_stage).
+
+        Returns {status, stage, as_of, assigned_by, missing, next_step} or None when the call
+        failed or the person has no gateway token (reason — last_call_error).
+        """
+        result = await self._call("learning_ctx_get_my_stage", {}, telegram_user_id=telegram_user_id)
+        return self._parse_text_content(result)
+
     async def request_equipment_upgrade(
         self,
         telegram_user_id: int,
