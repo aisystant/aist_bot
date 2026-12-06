@@ -10,6 +10,13 @@ import html
 import re
 from typing import Optional
 
+# [label](target) and [label](<target with spaces>) as written in the plans.
+# A picture ![label](target) is handled like a link; the target may hold one level of
+# balanced parentheses (https://host/wiki/Name_(topic)).
+_MD_LINK = re.compile(r"!?\[([^\[\]\n]+)\]\((<[^<>\n]*>|[^()\s]*(?:\([^()\s]*\)[^()\s]*)*)\)")
+_CODE_SPAN = re.compile(r"(`[^`\n]+`)")
+_WEB_URL = re.compile(r"^https?://[^\s<>\"]+$")
+
 
 def format_strategy_content(content: str) -> str:
     """Форматирует Markdown-файл стратега для Telegram (HTML).
@@ -118,6 +125,42 @@ def _type_icon(doc_type: str) -> Optional[str]:
     return icons.get(doc_type)
 
 
+def _web_url(target: str) -> Optional[str]:
+    """The link target when it is a web address, else None: a file path from the person's
+    repository (inbox/WP-1/WP-1.md, ../inbox/notes.md, an anchor) cannot be opened from Telegram."""
+    target = target.strip()
+    if target.startswith("<") and target.endswith(">"):
+        target = target[1:-1].strip()
+    return target if _WEB_URL.match(target) else None
+
+
+def _md_links_to_html(text: str) -> str:
+    """[label](web address) -> <a href="..">label</a>; any other target -> just the label.
+    The label stays raw: the caller escapes it together with the rest of the text.
+    `code` spans are left alone: Telegram refuses entities nested inside <code>."""
+    def replace(match: re.Match) -> str:
+        url = _web_url(match.group(2))
+        if url is None:
+            return match.group(1)
+        return f'<a href="{html.escape(url, quote=True)}">{match.group(1)}</a>'
+    parts = _CODE_SPAN.split(text)  # odd items are the `code` spans
+    return "".join(part if i % 2 else _MD_LINK.sub(replace, part) for i, part in enumerate(parts))
+
+
+def _cell_html(text: str) -> str:
+    """A table cell as Telegram HTML: plain text, links kept only for web addresses."""
+    text = text.replace("*", "")
+    parts, pos = [], 0
+    for match in _MD_LINK.finditer(text):
+        parts.append(html.escape(text[pos:match.start()]))
+        label = html.escape(match.group(1))
+        url = _web_url(match.group(2))
+        parts.append(f'<a href="{html.escape(url, quote=True)}">{label}</a>' if url else label)
+        pos = match.end()
+    parts.append(html.escape(text[pos:]))
+    return "".join(parts)
+
+
 def _inline_format(text: str) -> str:
     """Конвертирует inline Markdown → HTML.
 
@@ -127,6 +170,8 @@ def _inline_format(text: str) -> str:
     """
     _PH = "\x00PH"
     placeholders: list[str] = []
+
+    text = _md_links_to_html(text)
 
     def _save_html_tag(match: re.Match) -> str:
         idx = len(placeholders)
@@ -236,7 +281,7 @@ def _format_rp_table(header: list[str], rows: list[list[str]]) -> str:
     lines = []
     for cells in rows:
         num = html.escape(_get_cell(cells, idx_num, "").replace("*", ""))
-        rp = html.escape(_get_cell(cells, idx_rp, "").replace("*", ""))
+        rp = _cell_html(_get_cell(cells, idx_rp, ""))
         budget = html.escape(_get_cell(cells, idx_budget, ""))
         status = _get_cell(cells, idx_status, "")
         priority = _get_cell(cells, idx_priority, "")
@@ -260,8 +305,9 @@ def _format_generic_table(header: list[str], rows: list[list[str]]) -> str:
     lines = []
     for cells in rows:
         # Берём первые 2-3 значимых ячейки
-        # Cells are plain text for Telegram HTML: a "<inbox/...>" link target must not become a tag.
-        clean_cells = [html.escape(c.replace("*", "")) for c in cells if c.strip()]
+        # Cells are plain text for Telegram HTML: a "<inbox/...>" link target must not become a tag,
+        # and a link to a file in the person's repository is shown as its label only.
+        clean_cells = [_cell_html(c) for c in cells if c.strip()]
         if clean_cells:
             lines.append("· " + " — ".join(clean_cells[:3]))
     return "\n".join(lines)
