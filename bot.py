@@ -303,6 +303,18 @@ async def main():
     except Exception as _e:
         _log_migration_skipped("056 (nc_kind_state)", _e)
 
+    # Migration 057: drop ory_login_links (WP-578 F29, variant G). Unused since 06.12. Where the
+    # owner already dropped it (production) this is a no-op; the pilot role owns its copy.
+    try:
+        from db.connection import get_secrets_pool as _get_secrets_pool
+        _m057 = _il.import_module("db.migrations.057_wp578_drop_ory_login_links")
+        if await _m057.migrate_if_needed(await _get_secrets_pool()):
+            logger.info("✅ Migration 057: ory_login_links удалена")
+        else:
+            logger.info("✅ Migration 057: ory_login_links уже нет")
+    except Exception as _e:
+        _log_migration_skipped("057 (drop ory_login_links)", _e)
+
     # Fail-fast для денежных таблиц — ПОСЛЕ стартовых миграций выше, чтобы среда,
     # где роль умеет CREATE (пилот, dev), сначала вылечила себя сама. Падение здесь
     # = /health не поднимется = Railway не переключит трафик на эту ревизию.

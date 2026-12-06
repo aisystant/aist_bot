@@ -390,16 +390,6 @@
 | `ory_id` | TEXT | — | Ory identity ID |
 | `updated_at` | TIMESTAMP | `NOW()` | |
 
-### 4.1b. `ory_login_links` (WP-578 Ф29: отметка входа через Ory, база секретов; не используется с 06.12)
-
-> Отметка «этот Telegram вошёл через Ory в этот аккаунт». С 06.12 (РП-578 Ф29, вариант Г) бот её не пишет и не читает: запись /diagnose «от имени» отменена, миграция 054 при старте не запускается. Таблица ждёт отдельной миграции удаления (`DROP TABLE IF EXISTS`); до неё строки удаляются вместе с данными пользователя. Подробности: [P-10 Gateway MCP § 3.5](../processes/process-10-gateway-mcp.md).
-
-| Поле | Тип | Default | Описание |
-|------|-----|---------|----------|
-| `chat_id` | BIGINT | — | PK |
-| `account_id` | UUID | — | NOT NULL, аккаунт Ory |
-| `linked_at` | TIMESTAMP | `NOW() AT TIME ZONE 'utc'` | NOT NULL |
-
 ### 4.2. `dt_tokens` (Digital Twin access)
 
 > Отдельный токен для digital-twin-mcp (исторически до Gateway). В процессе консолидации с `ory_tokens` через Gateway routing.

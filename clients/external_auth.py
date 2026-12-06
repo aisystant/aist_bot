@@ -2,7 +2,7 @@
 Crypto helpers for external client token auth (WP-411 Ф2).
 
 Generates, encrypts and hashes access/refresh token pairs for bot-mediated
-delegation: ory_client_tokens table (refresh and on-behalf pairs only).
+delegation: ory_client_tokens table (refresh pairs of external clients).
 
 Env:
     EXTERNAL_AUTH_KEY   — Fernet key (32-byte URL-safe base64).
