@@ -97,10 +97,13 @@ class DigestCenter:
             (409, "release_key_conflict"),
             (422, "kind_disabled"),
             (422, "not_subscribed"),
+            (422, "no_channel"),
         ):
             # The dedicated producer uses one key per recipient and week.
             # A conflict proves that this week's release already exists. A
-            # later opt-out terminates this route without a direct fallback.
+            # later opt-out terminates this route without a direct fallback,
+            # and so does a recipient who unlinked every delivery channel
+            # (WP-568 F19: the center checks channels at intake).
             return
         raise DigestDeliveryError("digest release was not confirmed")
 

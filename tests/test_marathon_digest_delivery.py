@@ -98,3 +98,19 @@ async def test_week_key_survives_a_timeout_and_makes_the_first_accepted_release_
     await center.submit(WEEK, ACCOUNT, "Title", "Later version")
     assert [c.args[1]["release_key"] for c in send.await_args_list] == [f"marathon-weekly:{WEEK}"] * 2
     assert all("chat_id" not in c.args[1] for c in send.await_args_list)
+
+
+@pytest.mark.parametrize("refusal", [(422, "no_channel"), (422, "not_subscribed"), (422, "kind_disabled")])
+async def test_terminal_center_refusals_end_the_route_without_retry(monkeypatch, refusal):
+    center = digest.DigestCenter("https://center.test", "nck_synthetic000000000", bytes(32), SENDER)
+    send = AsyncMock(return_value=(refusal[0], {"error": refusal[1]}))
+    monkeypatch.setattr(digest.DigestCenter, "_post", send)
+    await center.submit(WEEK, ACCOUNT, "Title", "Body")
+    send.assert_awaited_once()
+
+
+async def test_unknown_center_refusal_still_fails(monkeypatch):
+    center = digest.DigestCenter("https://center.test", "nck_synthetic000000000", bytes(32), SENDER)
+    monkeypatch.setattr(digest.DigestCenter, "_post", AsyncMock(return_value=(422, {"error": "something_new"})))
+    with pytest.raises(digest.DigestDeliveryError):
+        await center.submit(WEEK, ACCOUNT, "Title", "Body")
