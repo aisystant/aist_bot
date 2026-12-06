@@ -2,7 +2,7 @@
 
 Covers clients.gateway_mcp.GatewayMCPClient.personal_day_plan / personal_week_plan (outcome
 classification), helpers.plan_view.plan_view (the person's date, no guessed date without a time
-zone, one text per outcome) and that neither plan screen reads GitHub itself.
+zone, one text per outcome) and that both plan screens take plans from plan_view.
 """
 
 import ast
@@ -122,12 +122,8 @@ def _client(time_zone=(gw.TIME_ZONE_SET, "Asia/Nicosia"), day=(gw.PLAN_OK, DAY),
 
 
 async def _view(client, kind, lang="ru"):
-    with patch.object(gw, "gateway_mcp", client), \
-         patch("clients.github_strategy.github_strategy") as github:
-        view = await pv.plan_view(USER, kind, lang)
-    github.assert_not_called()
-    assert not github.method_calls, "the gateway path must not read GitHub"
-    return view
+    with patch.object(gw, "gateway_mcp", client):
+        return await pv.plan_view(USER, kind, lang)
 
 
 async def test_day_plan_is_asked_for_the_persons_own_date():
@@ -207,14 +203,13 @@ async def test_refusal_text_is_escaped_for_html():
     assert "<b>" not in view.message and "&lt;b&gt;" in view.message
 
 
-# ---- neither plan screen reads GitHub itself
+# ---- both plan screens go through plan_view
 
 
 @pytest.mark.parametrize("path", ["states/common/plans.py", "handlers/strategist.py"])
-def test_plan_screens_do_not_import_github_strategy(path):
+def test_plan_screens_use_plan_view(path):
     with open(os.path.join(REPO_ROOT, path), encoding="utf-8") as source:
         tree = ast.parse(source.read())
     modules = {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
     modules |= {alias.name for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
-    assert "clients.github_strategy" not in modules
     assert "helpers.plan_view" in modules

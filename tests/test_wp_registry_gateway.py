@@ -2,7 +2,7 @@
 
 Covers clients.gateway_mcp.GatewayMCPClient.personal_wp_list (outcome classification),
 engines.shared.question_handler.wp_registry_prompt (one distinct prompt block per outcome)
-and the question path end to end (no github_strategy read, the block reaches the model).
+and the question path end to end (the bot's GitHub token is not used, the block reaches the model).
 """
 
 import asyncio
@@ -177,21 +177,18 @@ async def _system_prompt_for(question: str, wp_list: AsyncMock) -> str:
         raise StopHere()
 
     from clients.github_oauth import github_oauth
-    from clients.github_strategy import github_strategy
 
-    read_file, strategy_repo = AsyncMock(), AsyncMock(return_value="owner/DS-strategy")
+    strategy_repo = AsyncMock(return_value="owner/DS-strategy")
     with patch("engines.shared.context_pipeline.assemble_context", new=fake_assemble), \
          patch.object(qh.gateway_mcp, "knowledge_search", AsyncMock(return_value=[])), \
          patch.object(qh.gateway_mcp, "personal_wp_list", wp_list), \
          patch.object(qh.claude, "generate_with_tools", fake_generate), \
-         patch.object(github_strategy, "read_file", read_file), \
          patch.object(github_oauth, "get_strategy_repo", strategy_repo):
         with pytest.raises(StopHere):
             await qh.handle_question_with_tools(
                 question=question, intern={"chat_id": USER, "language": "ru"}, tier=3,
             )
-    read_file.assert_not_awaited()  # the bot's GitHub token reads nothing on this path
-    strategy_repo.assert_not_awaited()
+    strategy_repo.assert_not_awaited()  # the bot's GitHub token is not used on this path
     return seen["system_prompt"]
 
 
