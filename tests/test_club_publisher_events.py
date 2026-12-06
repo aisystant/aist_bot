@@ -178,6 +178,33 @@ async def test_enqueue_failure_log_shortens_the_account_and_drops_the_error_text
     assert "enqueue failed club-publication-queue-low:pilot:25d91dbb…:2026-11-09 (RuntimeError)" in caplog.text
 
 
+async def test_enqueue_failure_log_shortens_an_uppercase_account(monkeypatch, caplog):
+    import db.connection as db_connection
+
+    async def broken_pool():
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(db_connection, "get_pool", broken_pool)
+    upper = ACCOUNT.upper()
+    key = f"club-publication-queue-low:pilot:{upper}:2026-11-09"
+    assert await events._enqueue(key, "club_publication_queue_low", upper, {}) is False
+    assert upper not in caplog.text
+    assert "club-publication-queue-low:pilot:25D91DBB…:2026-11-09" in caplog.text
+
+
+async def test_account_lookup_failure_logs_the_error_type_only(monkeypatch, caplog):
+    import helpers.dual_write as dual_write
+
+    async def broken_lookup(_chat_id):
+        raise RuntimeError(f"no row for chat {OTHER_CHAT} account {ACCOUNT}")
+
+    monkeypatch.setattr(dual_write, "resolve_ory_id_from_chat", broken_lookup)
+    assert await events._resolve_account(OTHER_CHAT) is None
+    assert str(OTHER_CHAT) not in caplog.text
+    assert ACCOUNT not in caplog.text
+    assert "account lookup failed (RuntimeError)" in caplog.text
+
+
 def test_outbox_serves_fewest_attempts_first():
     """A permanently rejected row must not hold the head of the queue."""
     import inspect

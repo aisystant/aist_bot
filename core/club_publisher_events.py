@@ -41,7 +41,7 @@ from config import (
 logger = get_logger(__name__)
 
 _HTTP_STATUS_RE = re.compile(r"HTTP (\d{3})")
-_UUID_RE = re.compile(r"\b([0-9a-f]{8})-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b")
+_UUID_RE = re.compile(r"\b([0-9a-f]{8})-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", re.IGNORECASE)
 _TITLE_MAX = 300  # club_publication.v1 maxLength
 
 
@@ -83,7 +83,8 @@ async def _resolve_account(chat_id: int) -> Optional[str]:
     try:
         return await resolve_ory_id_from_chat(chat_id)
     except Exception as exc:
-        logger.warning(f"[PublisherEvents] account lookup failed: {exc}")
+        # A driver error may echo the chat id or the account row: log the type only.
+        logger.warning("[PublisherEvents] account lookup failed (%s)", type(exc).__name__)
         return None
 
 
