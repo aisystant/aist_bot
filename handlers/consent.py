@@ -461,14 +461,16 @@ async def cmd_consent(message: Message, command: CommandObject):
     action = (command.args or "status").strip().lower()
 
     if action == "status":
-        consent = await get_consent(account_id)
-        if consent is None and await has_subscription_consent(account_id):
+        # The subscription grant goes first: get_consent turns any active data_analysis
+        # grant into an opt-in row, so "no row" never happens for a subscriber.
+        if await has_subscription_consent(account_id):
             await message.answer(
                 _SUBSCRIPTION_STATUS_TEXT,
                 parse_mode="HTML",
                 reply_markup=_subscription_status_keyboard(),
             )
             return
+        consent = await get_consent(account_id)
         text_analysis = await get_consent_grant(account_id, "text_analysis")
         events = None
         if consent and consent["opt_in"]:
