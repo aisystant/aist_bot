@@ -5,8 +5,7 @@
 /plan   — DayPlan на сегодня
 /report — итоги недели (последний WeekReport)
 
-Откуда берётся план, решает helpers/plan_view.py (WP-262 Ф4: через шлюз платформы;
-прежнее прямое чтение GitHub — только при выключенном PLANS_VIA_GATEWAY).
+План берётся через платформу (шлюз), это делает helpers/plan_view.py (WP-262 Ф4).
 """
 
 from aiogram import Router, F
@@ -58,32 +57,26 @@ def _truncate(text: str, lang: str = 'ru') -> str:
     return truncate_safe(text, suffix=f"\n\n{t('strategist.truncated', lang)}")
 
 
-def _format(content: str, lang: str = 'ru', repo_url: str = None, branch: str = "main",
-            note: str = None) -> str:
+def _format(content: str, lang: str = 'ru', note: str = None) -> str:
     """Plan as Telegram HTML; the note (already escaped) goes first and is counted in the limit."""
     text = format_strategy_content(content)
     if note:
         text = f"<i>{note}</i>\n\n{text}"
-    text = _truncate(text, lang)
-    if repo_url:
-        text += f'\n\n<a href="{repo_url}/tree/{branch}/current">{t("strategist.open_in_github", lang)}</a>'
-    return text
+    return _truncate(text, lang)
 
 
 async def _answer_plan(message: Message, chat_id: int, kind: str, lang: str,
                        nav: InlineKeyboardMarkup = None) -> None:
     """Отправляет план вида kind (или объяснение, почему его нет) в чат сообщения."""
     view = await plan_view(chat_id, kind, lang)
-    rows = [[button] for button in view.buttons] + (nav.inline_keyboard if nav else [])
-    keyboard = InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
     if view.content is None:
         text = view.message
         if view.monday:
             text += "\n\n" + t('plans.not_found_day_monday', lang)
-        await message.answer(text, parse_mode="HTML", reply_markup=keyboard)
+        await message.answer(text, parse_mode="HTML", reply_markup=nav)
         return
-    text = _format(view.content, lang, view.repo_url, view.branch, view.note)
-    await message.answer(text, parse_mode="HTML", disable_web_page_preview=True, reply_markup=keyboard)
+    text = _format(view.content, lang, view.note)
+    await message.answer(text, parse_mode="HTML", disable_web_page_preview=True, reply_markup=nav)
 
 
 async def _command_plan(message: Message, kind: str) -> None:

@@ -2,8 +2,7 @@
 Стейт: Планы (интеграция со Стратегом).
 
 Хаб для просмотра плана дня, плана недели и итогов недели из репозитория стратега.
-Откуда берётся план, решает helpers/plan_view.py (WP-262 Ф4: через шлюз платформы;
-прежнее прямое чтение GitHub — только при выключенном PLANS_VIA_GATEWAY).
+План берётся через платформу (шлюз), это делает helpers/plan_view.py (WP-262 Ф4).
 
 Вход: по кнопке «Планы» из меню или через callback "service:plans"
 Выход: back → mode_select
@@ -53,11 +52,8 @@ class PlansState(BaseState):
     def _truncate(self, text: str) -> str:
         return truncate_safe(text)
 
-    def _format_content(self, content: str, repo_url: str = None, branch: str = "main") -> str:
-        text = format_strategy_content(content)
-        if repo_url:
-            text += f'\n\n<a href="{repo_url}/tree/{branch}/current">Открыть в GitHub</a>'
-        return text
+    def _format_content(self, content: str) -> str:
+        return format_strategy_content(content)
 
     async def enter(self, user, context: dict = None) -> None:
         """Показываем хаб планов с 3 кнопками."""
@@ -123,7 +119,7 @@ class PlansState(BaseState):
             "plans_rp": ("plans.week_plan", "plans_rp"),
             "plans_report": ("plans.week_report", "plans_report"),
         }
-        nav_buttons = [[button] for button in view.buttons]
+        nav_buttons = []
         for key, (label_key, cb_data) in all_actions.items():
             if key != action:
                 nav_buttons.append([InlineKeyboardButton(
@@ -141,7 +137,7 @@ class PlansState(BaseState):
             await self.send(user, text, parse_mode="HTML", reply_markup=keyboard)
             return None
 
-        text = self._format_content(view.content, view.repo_url, view.branch)
+        text = self._format_content(view.content)
         if view.note:
             text = f"<i>{view.note}</i>\n\n{text}"
 
