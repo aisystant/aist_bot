@@ -21,11 +21,12 @@ _MD_BOLD = re.compile(r"\*\*(.+?)\*\*")
 # Telegram HTML: every "<" outside a tag is escaped by the formatter, so any "<...>" left in its
 # output is a tag. Only these forms are accepted as they are; <a> needs a quoted web address.
 _ANY_TAG = re.compile(r"<[^<>]*>")
-_BARE_OPEN = re.compile(r"<(b|i|u|s|code|pre|tg-spoiler)>", re.IGNORECASE)
-_CLOSE = re.compile(r"</(b|i|u|s|code|pre|tg-spoiler|a)>", re.IGNORECASE)
+_BARE_OPEN = re.compile(r"<(b|i|u|s|code|pre|tg-spoiler|blockquote)>", re.IGNORECASE)
+_CLOSE = re.compile(r"</(b|i|u|s|code|pre|tg-spoiler|blockquote|a)>", re.IGNORECASE)
 _ANCHOR_OPEN = re.compile(r'<a\s+href="([^"]*)"\s*>', re.IGNORECASE)
 _ANY_ANCHOR = re.compile(r"</?a(?:\s[^<>]*)?>", re.IGNORECASE)
 _NO_NESTING_INSIDE = frozenset({"code", "pre"})
+_QUOTE_LINE = re.compile(r"^ {0,3}(?:> ?)+")  # a Markdown quote line; nested ">>" is flattened
 _CUT_HEAD = re.compile(r"\A[^<>]*>")  # the rest of a tag cut at the start of a part
 _CUT_TAIL = re.compile(r"(<[^<>]*|&[#\w]*)\Z")  # a tag or an entity cut at the end of a part
 _ENTITY_PARSE_ERROR = "can't parse entities"
@@ -92,6 +93,17 @@ def format_strategy_content(content: str) -> str:
             i += 1
             continue
 
+        # --- Цитата: "> текст" подряд → одна <blockquote>, пустые строки цитаты не показываются ---
+        if _QUOTE_LINE.match(line):
+            quote_lines = []
+            while i < len(lines) and _QUOTE_LINE.match(lines[i]):
+                quote_lines.append(_QUOTE_LINE.sub("", lines[i], count=1))
+                i += 1
+            formatted = _format_quote(quote_lines)
+            if formatted:
+                result.append(formatted)
+            continue
+
         # --- Таблица ---
         if line.startswith("|"):
             table_lines = []
@@ -125,6 +137,13 @@ def format_strategy_content(content: str) -> str:
         i += 1
 
     return "\n".join(result).strip()
+
+
+def _format_quote(quote_lines: list[str]) -> str:
+    """Markdown quote lines (without the "> ") as one Telegram quote; empty lines are dropped,
+    so the quote has no blank line inside and is never cut into two messages there."""
+    body = [_inline_format(line) for line in quote_lines if line.strip()]
+    return f"<blockquote>{chr(10).join(body)}</blockquote>" if body else ""
 
 
 def _type_icon(doc_type: str) -> Optional[str]:
@@ -238,7 +257,7 @@ def balance_html(text: str) -> str:
         tag = match.group(0)
         top = stack[-1][0] if stack else None
         name, opening = _accepted_tag(tag)
-        if name is None or (opening and (top in _NO_NESTING_INSIDE or (name == "a" and _inside_anchor(stack)))):
+        if name is None or (opening and _cannot_open(name, top, stack)):
             out.append(_refused_tag(tag))
         elif opening:
             stack.append((name, len(out)))
@@ -273,8 +292,11 @@ def _accepted_tag(tag: str) -> tuple[Optional[str], Optional[str]]:
     return None, None
 
 
-def _inside_anchor(stack: list[tuple[str, int]]) -> bool:
-    return any(name == "a" for name, _ in stack)
+def _cannot_open(name: str, top: Optional[str], stack: list[tuple[str, int]]) -> bool:
+    """Nesting Telegram refuses: anything in code/pre, a link in a link, a quote inside any tag."""
+    if top in _NO_NESTING_INSIDE or (name == "blockquote" and stack):
+        return True
+    return name == "a" and any(open_name == "a" for open_name, _ in stack)
 
 
 def _refused_tag(tag: str) -> str:
