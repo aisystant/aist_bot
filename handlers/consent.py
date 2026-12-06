@@ -32,7 +32,9 @@ from db.queries.consent import (
     revoke_consent,
     count_practice_events_30d,
     get_consent_grant,
+    has_subscription_consent,
     set_consent_grant,
+    DEFAULT_SCOPE,
     get_mentor_view_state,
     set_mentor_stream_view,
     StreamViewNotEnabled,
@@ -239,6 +241,37 @@ async def _resolve_account(chat_id: int) -> tuple[dict | None, str | None]:
     return intern, account_id
 
 
+_SUBSCRIPTION_STATUS_TEXT = (
+    "<b>Ваши согласия</b>\n\n"
+    "  • Трекинг активности — включён по условиям подписки\n"
+    "    <i>Учитываем вашу активность в клубе, LMS и IWE: занятия и тренировки в боте, выполнение "
+    "заданий, работу с руководствами, отметки практики и закрытие дня и недели, результаты "
+    "диагностики. Это нужно для расчёта ступени, рекомендаций и личного руководства. "
+    "Тексты ответов и постов не разбираем, это отдельное согласие.</i>\n\n"
+    "Посмотреть свои данные: /me. Отказаться можно кнопкой ниже, подписка при этом остаётся."
+)
+
+
+def _subscription_status_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🚫 Отказаться от трекинга", callback_data="consent_goto_optout")],
+    ])
+
+
+def _already_refused(consent) -> bool:
+    """A missing row is not a refusal (WP-602 F16.4.5).
+
+    A subscriber is taken to have agreed by the subscription terms and has no
+    tracking_consent row until the first nightly run, so "no row" must still be
+    refusable: the refusal row is what the nightly job and the collector read.
+    """
+    return consent is not None and not consent["opt_in"]
+
+
+def _refusal_scope(consent) -> list[str]:
+    return consent["scope"] if consent is not None else list(DEFAULT_SCOPE)
+
+
 async def show_consent_optout(message: Message) -> None:
     """Точка входа для deep-link ?start=consent_optout (из onboarding.py)."""
     chat_id = message.chat.id
@@ -260,13 +293,13 @@ async def show_consent_optout(message: Message) -> None:
             )
         return
     consent = await get_consent(account_id)
-    if consent is None or not consent["opt_in"]:
+    if _already_refused(consent):
         await message.answer(
-            "🚫 Согласие уже отозвано или не было дано.",
+            "🚫 Согласие уже отозвано.",
             reply_markup=_status_keyboard(consent),
         )
         return
-    await opt_out_consent(account_id, consent["scope"])
+    await opt_out_consent(account_id, _refusal_scope(consent))
     updated = await get_consent(account_id)
     await message.answer(
         "🚫 <b>Согласие отозвано.</b>\n\n"
@@ -429,6 +462,13 @@ async def cmd_consent(message: Message, command: CommandObject):
 
     if action == "status":
         consent = await get_consent(account_id)
+        if consent is None and await has_subscription_consent(account_id):
+            await message.answer(
+                _SUBSCRIPTION_STATUS_TEXT,
+                parse_mode="HTML",
+                reply_markup=_subscription_status_keyboard(),
+            )
+            return
         text_analysis = await get_consent_grant(account_id, "text_analysis")
         events = None
         if consent and consent["opt_in"]:
@@ -460,10 +500,10 @@ async def cmd_consent(message: Message, command: CommandObject):
 
     if action in ("opt-out", "opt_out", "out"):
         consent = await get_consent(account_id)
-        if consent is None or not consent["opt_in"]:
-            await message.answer("🚫 Согласие уже отозвано или не было дано.")
+        if _already_refused(consent):
+            await message.answer("🚫 Согласие уже отозвано.")
             return
-        await opt_out_consent(account_id, consent["scope"])
+        await opt_out_consent(account_id, _refusal_scope(consent))
         updated_consent = await get_consent(account_id)
         await message.answer(
             "🚫 <b>Согласие отозвано.</b>\n\n"
@@ -825,14 +865,14 @@ async def on_consent_goto_optout(callback: CallbackQuery):
         await callback.message.answer("Аккаунт не привязан — попробуй /link.")
         return
     consent = await get_consent(account_id)
-    if consent is None or not consent["opt_in"]:
+    if _already_refused(consent):
         await callback.message.edit_text(
-            "Согласие уже отозвано или не было дано.",
+            "Согласие уже отозвано.",
             reply_markup=_status_keyboard(consent),
         )
         return
 
-    await opt_out_consent(account_id, consent["scope"])
+    await opt_out_consent(account_id, _refusal_scope(consent))
     await callback.message.edit_text(
         "🚫 <b>Согласие отозвано.</b>\n\n"
         "Платформа больше не будет учитывать твои действия для расчёта ступени. "

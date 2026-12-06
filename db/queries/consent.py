@@ -308,6 +308,24 @@ async def get_consent_grant(account_id: str, scope: str) -> bool:
     return row is not None and row["granted"] is True
 
 
+async def has_subscription_consent(account_id: str) -> bool:
+    """True when the nightly job holds an active subscription-based grant (WP-602 F16.4)."""
+    from db.connection import get_learning_pool
+    pool = await get_learning_pool()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            """
+            SELECT 1 FROM learning.consent_grant
+            WHERE account_id = $1::uuid AND scope = 'data_analysis'
+              AND interface = 'subscription'
+              AND granted = true AND revoked_at IS NULL
+            LIMIT 1
+            """,
+            account_id,
+        )
+    return row is not None
+
+
 async def set_consent_grant(
     account_id: str,
     scope: str,
