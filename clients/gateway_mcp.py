@@ -623,8 +623,8 @@ class GatewayMCPClient:
             best_effort: optional read with its own fallback (WP-417 Ф7): no retry after a
                 timeout or HTTP error, and its failures do not count towards the shared
                 circuit breaker, so one slow optional read cannot switch off every tool.
-            bearer: explicit token instead of the user's Ory token (WP-578 F29 p.8: a
-                one-call narrow token issued by the bot); the user's token is not looked up.
+            bearer: explicit token instead of the user's Ory token; the user's token is not
+                looked up. No caller passes it since WP-578 F29 variant G (06.12).
 
         Returns:
             Результат вызова или None при ошибке
@@ -1225,7 +1225,6 @@ class GatewayMCPClient:
         rcs_version: str = "v5.0",
         source: str = "dialogue",
         written_by: str = "tg",
-        bearer: Optional[str] = None,
     ) -> Optional[dict]:
         """Записать самооценку (РП-578 Ф21.4) через инструмент сервиса учебного контекста.
 
@@ -1252,7 +1251,7 @@ class GatewayMCPClient:
         # (пилот 29.10, РП-578 Ф21.4). Повтор безопасен - ключ event_id идемпотентен.
         result = await self._call(
             "learning_ctx_record_cp_assessment", args,
-            telegram_user_id=telegram_user_id, timeout=self.RECORD_CP_TIMEOUT, bearer=bearer,
+            telegram_user_id=telegram_user_id, timeout=self.RECORD_CP_TIMEOUT,
         )
         return self._parse_text_content(result)
 
@@ -1416,17 +1415,12 @@ class GatewayMCPClient:
         asyncio.ensure_future(self._delete_ory_tokens_from_db(telegram_user_id))
 
     async def _delete_ory_tokens_from_db(self, telegram_user_id: int) -> None:
-        """Удалить Ory tokens из DB (явное отключение человеком — вместе с отметкой входа, WP-578 F29 p.8)."""
+        """Удалить Ory tokens из DB (явное отключение человеком)."""
         try:
             from db.queries.ory_tokens import delete_ory_tokens
             await delete_ory_tokens(telegram_user_id)
         except Exception as e:
             logger.error(f"Gateway: failed to delete tokens for {telegram_user_id}: {e}")
-        try:
-            from db.queries.ory_tokens import forget_ory_login_link
-            await forget_ory_login_link(telegram_user_id)
-        except Exception as e:
-            logger.error(f"Gateway: failed to forget the Ory login link for {telegram_user_id}: {e}")
 
     @staticmethod
     def _convert_value(field: str, value: Any) -> Any:
