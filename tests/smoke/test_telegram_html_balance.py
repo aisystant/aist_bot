@@ -20,7 +20,7 @@ from helpers.telegram_format import (
 
 _TOKEN = re.compile(r"<[^<>]*>|&[^;\s]*;?|[<>]")
 _ENTITY = re.compile(r"&(?:amp|lt|gt|quot|#\d+|#x[0-9a-fA-F]+);")
-_BARE = {"b", "i", "u", "s", "code", "pre", "tg-spoiler"}
+_BARE = {"b", "i", "u", "s", "code", "pre", "tg-spoiler", "blockquote"}
 
 
 def _telegram_accepts(text: str) -> bool:
@@ -49,7 +49,7 @@ def _telegram_accepts(text: str) -> bool:
             name = bare.group(1)
         else:
             return False
-        if stack and stack[-1] in ("code", "pre"):
+        if stack and (stack[-1] in ("code", "pre") or name == "blockquote"):
             return False
         stack.append(name)
     return not stack
@@ -181,6 +181,51 @@ def test_more_than_ten_saved_tags_are_restored_in_place():
     line = " ".join(f"<b>{n}</b>" for n in range(12)) + " `код` **жирный**"
     expected = " ".join(f"<b>{n}</b>" for n in range(12)) + " <code>код</code> <b>жирный</b>"
     assert _inline_format(line) == expected
+
+
+# ─── Quotes: "> text" lines become one Telegram quote (WP-262 F4, 06.12: ">" was shown even on empty lines) ───
+
+
+def test_quote_lines_become_one_telegram_quote_without_markers_or_blank_lines():
+    plan = "# План\n> Пул согласован `01.12`.\n>\n> **Ограничитель:** не больше 15 РП.\nдальше текст\n"
+    result = format_strategy_content(plan)
+    assert result == (
+        "<b>План</b>\n"
+        "<blockquote>Пул согласован <code>01.12</code>.\n<b>Ограничитель:</b> не больше 15 РП.</blockquote>\n"
+        "дальше текст"
+    )
+    assert _telegram_accepts(result), result
+
+
+def test_quote_of_only_empty_lines_disappears():
+    assert format_strategy_content("до\n>\n> \nпосле") == "до\nпосле"
+
+
+def test_quote_marker_may_be_indented_and_without_a_space():
+    assert format_strategy_content("  >текст") == "<blockquote>текст</blockquote>"
+
+
+def test_nested_quote_markers_are_flattened_into_the_same_quote():
+    assert format_strategy_content("> первая\n>> вложенная\n> > третья") == (
+        "<blockquote>первая\nвложенная\nтретья</blockquote>"
+    )
+
+
+def test_greater_than_inside_a_line_is_not_a_quote():
+    assert format_strategy_content("a > b") == "a &gt; b"
+
+
+def test_quote_with_a_link_and_an_unclosed_tag_is_accepted():
+    result = format_strategy_content("> [сайт](https://x.example) и <b>незакрытый")
+    assert result == '<blockquote><a href="https://x.example">сайт</a> и &lt;b&gt;незакрытый</blockquote>'
+
+
+def test_quote_inside_another_tag_is_shown_as_text():
+    assert balance_html("<b><blockquote>x</blockquote></b>") == "<b>&lt;blockquote&gt;x&lt;/blockquote&gt;</b>"
+
+
+def test_raw_blockquote_typed_in_a_plan_is_shown_as_text():
+    assert _inline_format("<blockquote>x</blockquote>") == "&lt;blockquote&gt;x&lt;/blockquote&gt;"
 
 
 def test_entity_parse_error_is_recognised_by_telegram_description():
