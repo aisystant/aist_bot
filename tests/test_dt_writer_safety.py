@@ -567,6 +567,10 @@ async def test_single_sync_preserves_latest_unwritten_groups_and_reports_only_wr
     monkeypatch.setattr(
         connection, "get_secrets_pool", AsyncMock(return_value=Pool(source))
     )
+    # The refusal check (WP-602 F16) reads the consent database, which this test does not have.
+    from db.queries import consent
+
+    monkeypatch.setattr(consent, "has_tracking_opt_out", AsyncMock(return_value=False))
     event = AsyncMock()
     monkeypatch.setattr(dt_sync, "post_event", event)
     try:
