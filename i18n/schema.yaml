@@ -4521,12 +4521,6 @@ plans:
   not_found_report:
     ru: "Итоги недели не найдены."
     en: "Weekly summary not found."
-  github_not_connected:
-    ru: "Для просмотра планов подключите GitHub через /settings → Подключения."
-    en: "Connect GitHub via /settings → Connections to view plans."
-  repo_not_selected:
-    ru: "Выберите репозиторий стратега."
-    en: "Select a strategist repository."
   need_signin:
     ru: "Чтобы видеть планы, войди в платформу: /connect"
     en: "To see your plans, sign in to the platform: /connect"
@@ -5213,9 +5207,6 @@ strategist:
   truncated:
     ru: "... (обрезано)"
     en: "... (truncated)"
-  open_in_github:
-    ru: "Открыть в GitHub"
-    en: "Open in GitHub"
   github_not_connected:
     ru: "GitHub не подключён. Подключите через /github"
     en: "GitHub not connected. Connect via /github"

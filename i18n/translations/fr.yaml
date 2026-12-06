@@ -1022,12 +1022,10 @@ donation:
 
 plans:
   day_plan: "Plan du jour"
-  github_not_connected: "Pour voir les plans, connecte GitHub dans /settings -> Connexions."
   not_found_day: "DayPlan pour aujourd'hui non trouvé."
   not_found_report: "Résumé hebdomadaire non trouvé."
   not_found_day_monday: "Le lundi, le plan du jour n'est pas généré — consulte le plan de la semaine."
   not_found_week: "WeekPlan non trouvé."
-  repo_not_selected: "Sélectionne le dépôt du stratège."
   need_signin: "Pour voir tes plans, connecte-toi à la plateforme : /connect"
   need_subscription: "Les plans de ton dépôt sont disponibles avec un abonnement à la plateforme."
   repo_not_found: "Aucun dépôt du stratège parmi les sources connectées à la plateforme. Connecte-le dans ton espace IWE."
@@ -1090,7 +1088,6 @@ github:
 # -----------------------------------------------------------------------------
 strategist:
   truncated: "... (tronqué)"
-  open_in_github: "Ouvrir dans GitHub"
   github_not_connected: "GitHub non connecté. Connectez-vous via /github"
   btn_select_repo: "Choisir le dépôt du stratège"
   repo_not_selected: "Le dépôt du stratège n'est pas sélectionné."

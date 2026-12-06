@@ -58,7 +58,7 @@ related_sc: DP.SC.184
   └── T3+:
         ├── resolve_ory_id_from_chat
         ├── get_today_total(ory_id) + get_earned_total(ory_id)
-        ├── github_strategy.get_active_wp(chat_id)  # 🔄 rows, ≤800 chars
+        ├── (прежнее чтение active-wp через github_strategy удалено 06.12.2026, РП-262 Ф4: вызова в коде не было)
         ├── build hermes_prompt (with WPs or fallback no-wp)
         └── gateway_mcp.hermes_chat(hermes_prompt, chat_id)
               └── rhythm_header + hermes_response → answer
