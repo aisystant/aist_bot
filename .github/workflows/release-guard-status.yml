@@ -58,6 +58,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
+      actions: read
       contents: read
       statuses: write
     steps:
@@ -87,16 +88,50 @@ jobs:
           fi
           echo "sha=$requested" >> "$GITHUB_OUTPUT"
 
+      # workflow_run: the triggering run is the evidence. workflow_dispatch (a commit
+      # pushed before this workflow existed, or a status that must be re-created):
+      # nothing triggered us, so look the run up by commit and require the two jobs
+      # that run on a pilot push (WP-562 F8, Fable check 05.12.2026, finding M2).
+      # Post-Deploy Health Check is skipped on pilot by design and is not required.
       - name: Pilot smoke run for this commit succeeded
         id: smoke
-        if: github.event_name == 'workflow_run'
         env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
           CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          SHA: ${{ steps.target.outputs.sha }}
         run: |
-          if [ "$CONCLUSION" != success ]; then
-            echo "::error::Smoke Tests (L1+L2) on pilot concluded: ${CONCLUSION}"
+          set -euo pipefail
+          if [ "$EVENT_NAME" = workflow_run ]; then
+            if [ "$CONCLUSION" != success ]; then
+              echo "::error::Smoke Tests (L1+L2) on pilot concluded: ${CONCLUSION}"
+              exit 1
+            fi
+            exit 0
+          fi
+          # The newest push run on pilot for this commit decides; a rerun keeps the
+          # run id, so "newest" also covers reruns.
+          run_line=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/smoke-tests.yml/runs?head_sha=${SHA}&event=push&branch=pilot&per_page=100" \
+            | jq -r '.workflow_runs | sort_by(.created_at) | last | if . == null then "" else "\(.id) \(.status) \(.conclusion)" end')
+          if [ -z "$run_line" ]; then
+            echo "::error::No Smoke Tests (L1+L2) push run on pilot found for ${SHA}."
             exit 1
           fi
+          read -r run_id run_status run_conclusion <<< "$run_line"
+          if [ "$run_status" != completed ] || [ "$run_conclusion" != success ]; then
+            echo "::error::Newest smoke run ${run_id} for ${SHA} is ${run_status}/${run_conclusion}."
+            exit 1
+          fi
+          jobs_json=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/jobs?per_page=100&filter=latest")
+          for job in "l1-l2-smoke-regression" "DT writer safety (PostgreSQL 16)"; do
+            job_conclusion=$(printf '%s' "$jobs_json" \
+              | jq -r --arg n "$job" '[.jobs[] | select(.name == $n)] | last | .conclusion // "missing"')
+            if [ "$job_conclusion" != success ]; then
+              echo "::error::Smoke job '${job}' in run ${run_id} is ${job_conclusion}, not success."
+              exit 1
+            fi
+          done
+          echo "Smoke run ${run_id} for ${SHA}: both required jobs succeeded."
 
       - name: Pinned contour gate for the commit
         id: guard
@@ -107,7 +142,16 @@ jobs:
           # tag signed by the owner's SSH signing key registered on GitHub. The
           # tag is also protected by the wp562-guard-* ruleset; the signature
           # makes a replaced guard detectable even if that ruleset is removed.
+          # F8 (Fable check 05.12.2026): the signature is also tied to this exact
+          # tag object and to this exact key, so another tag name signed with
+          # another key of the same account is refused. The object id of an
+          # annotated tag is a hash of its content, including the tagged commit,
+          # so pinning it pins the guard script too. These values live in this file
+          # on new-architecture: changing them needs a release. To rotate the key
+          # see "Release guard signing key" in CLAUDE.md.
           PINNED_GUARD_TAG: wp562-guard-v2
+          PINNED_GUARD_TAG_OBJECT: 9207b253f1aa7ebd45b6a65977757f104dc2e371
+          PINNED_SIGNER_FPR: SHA256:jpDGL1Tng3C8b0EAEdnH8EzFfS+T623wFSRS/VYH4No
           PINNED_GUARD_PATH: scripts/release_control_import_guard.py
           GUARD_OWNER: TserenTserenov
         run: |
@@ -115,10 +159,21 @@ jobs:
           guard_file=$(mktemp)
           signers_file=$(mktemp)
           trap 'rm -f "${guard_file}" "${signers_file}"' EXIT
+          actual_object=$(git rev-parse "refs/tags/${PINNED_GUARD_TAG}")
+          if [ "${actual_object}" != "${PINNED_GUARD_TAG_OBJECT}" ]; then
+            echo "::error::Tag ${PINNED_GUARD_TAG} is ${actual_object}, expected ${PINNED_GUARD_TAG_OBJECT}."
+            exit 1
+          fi
+          # Trust only the pinned key among the owner's signing keys.
           gh api "users/${GUARD_OWNER}/ssh_signing_keys" --jq '.[].key' \
-            | sed "s/^/${GUARD_OWNER} /" > "${signers_file}"
+            | while IFS= read -r key; do
+                fpr=$(printf '%s\n' "${key}" | ssh-keygen -l -E sha256 -f - 2>/dev/null | awk '{print $2}') || fpr=""
+                if [ "${fpr}" = "${PINNED_SIGNER_FPR}" ]; then
+                  printf '%s %s\n' "${GUARD_OWNER}" "${key}"
+                fi
+              done > "${signers_file}"
           if [ ! -s "${signers_file}" ]; then
-            echo "::error::${GUARD_OWNER} has no SSH signing key on GitHub; the guard tag cannot be verified."
+            echo "::error::The pinned signing key ${PINNED_SIGNER_FPR} is not among the SSH signing keys of ${GUARD_OWNER} on GitHub; the guard tag cannot be verified."
             exit 1
           fi
           git -c gpg.ssh.allowedSignersFile="${signers_file}" verify-tag "${PINNED_GUARD_TAG}"
