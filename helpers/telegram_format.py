@@ -16,6 +16,19 @@ from typing import Optional
 _MD_LINK = re.compile(r"!?\[([^\[\]\n]+)\]\((<[^<>\n]*>|[^()\s]*(?:\([^()\s]*\)[^()\s]*)*)\)")
 _CODE_SPAN = re.compile(r"(`[^`\n]+`)")
 _WEB_URL = re.compile(r"^https?://[^\s<>\"]+$")
+_MD_BOLD = re.compile(r"\*\*(.+?)\*\*")
+
+# Telegram HTML: every "<" outside a tag is escaped by the formatter, so any "<...>" left in its
+# output is a tag. Only these forms are accepted as they are; <a> needs a quoted web address.
+_ANY_TAG = re.compile(r"<[^<>]*>")
+_BARE_OPEN = re.compile(r"<(b|i|u|s|code|pre|tg-spoiler)>", re.IGNORECASE)
+_CLOSE = re.compile(r"</(b|i|u|s|code|pre|tg-spoiler|a)>", re.IGNORECASE)
+_ANCHOR_OPEN = re.compile(r'<a\s+href="([^"]*)"\s*>', re.IGNORECASE)
+_ANY_ANCHOR = re.compile(r"</?a(?:\s[^<>]*)?>", re.IGNORECASE)
+_NO_NESTING_INSIDE = frozenset({"code", "pre"})
+_CUT_HEAD = re.compile(r"\A[^<>]*>")  # the rest of a tag cut at the start of a part
+_CUT_TAIL = re.compile(r"(<[^<>]*|&[#\w]*)\Z")  # a tag or an entity cut at the end of a part
+_ENTITY_PARSE_ERROR = "can't parse entities"
 
 
 def format_strategy_content(content: str) -> str:
@@ -167,6 +180,7 @@ def _inline_format(text: str) -> str:
     Если строка содержит HTML-теги (например <details>, <summary>, <b>)
     — защищаем их placeholder'ами ДО html.escape(), восстанавливаем после.
     Это предотвращает двойной escape: &lt;details&gt; вместо <details>.
+    Результат проходит balance_html: каждая строка сама по себе приемлема для Telegram.
     """
     _PH = "\x00PH"
     placeholders: list[str] = []
@@ -182,7 +196,7 @@ def _inline_format(text: str) -> str:
     # Telegram HTML: <b>, <i>, <u>, <s>, <code>, <pre>, <a>, <tg-spoiler>
     # <details>, <summary> НЕ поддерживаются Telegram — обрабатываются выше в format_strategy_content()
     text = re.sub(
-        r"</?(?:b|i|u|s|code|pre|a|tg-spoiler)(?:\s[^>]*)?>",
+        r"</?(?:b|i|u|s|code|pre|a|tg-spoiler)(?:\s[^<>]*)?>",
         _save_html_tag,
         text,
         flags=re.IGNORECASE,
@@ -191,16 +205,96 @@ def _inline_format(text: str) -> str:
     # Экранируем HTML в оставшемся тексте
     text = html.escape(text)
 
-    # **bold** → <b>bold</b>
-    text = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", text)
-    # `code` → <code>code</code>
-    text = re.sub(r"`(.+?)`", r"<code>\1</code>", text)
+    # `code` → <code>code</code> first, hidden behind a placeholder, then **bold** → <b>bold</b>:
+    # "**a `b` c**" nests properly, "**a `b** c`" cannot produce crossing <b>/<code> tags.
+    def _save_code_span(match: re.Match) -> str:
+        placeholders.append(f"<code>{match.group(1)[1:-1]}</code>")
+        return f"{_PH}{len(placeholders) - 1}{_PH}"
 
-    # Восстанавливаем HTML-теги
-    for i, tag in enumerate(placeholders):
+    text = _CODE_SPAN.sub(_save_code_span, text)
+    text = _MD_BOLD.sub(r"<b>\1</b>", text)
+
+    # Восстанавливаем HTML-теги; code spans were saved last and may hold earlier placeholders
+    for i, tag in reversed(list(enumerate(placeholders))):
         text = text.replace(f"{_PH}{i}{_PH}", tag)
 
-    return text
+    return balance_html(text)
+
+
+def balance_html(text: str) -> str:
+    """Keep only the tags Telegram accepts, each closed in the right order.
+
+    Telegram refuses the whole message on an unclosed, stray or crossing tag, a tag nested in
+    <code>/<pre>, a tag with attributes or a link without a web address. Such a tag becomes
+    visible text (&lt;b&gt;); a broken <a> is dropped and its label stays. Text between tags
+    must already be escaped.
+    """
+    out: list[str] = []
+    stack: list[tuple[str, int]] = []  # open tag name, its index in out
+    pos = 0
+    for match in _ANY_TAG.finditer(text):
+        out.append(text[pos:match.start()])
+        pos = match.end()
+        tag = match.group(0)
+        top = stack[-1][0] if stack else None
+        name, opening = _accepted_tag(tag)
+        if name is None or (opening and (top in _NO_NESTING_INSIDE or (name == "a" and _inside_anchor(stack)))):
+            out.append(_refused_tag(tag))
+        elif opening:
+            stack.append((name, len(out)))
+            out.append(opening)
+        elif name == top:
+            stack.pop()
+            out.append(f"</{name}>")
+        else:
+            out.append(_refused_tag(tag))
+    out.append(text[pos:])
+    for name, index in stack:  # opened, never closed
+        out[index] = _refused_tag(out[index])
+    return "".join(out)
+
+
+def _accepted_tag(tag: str) -> tuple[Optional[str], Optional[str]]:
+    """(name, normalised opening tag) for an accepted opening tag, (name, None) for an accepted
+    closing tag, (None, None) for anything Telegram would refuse."""
+    match = _BARE_OPEN.fullmatch(tag)
+    if match:
+        name = match.group(1).lower()
+        return name, f"<{name}>"
+    match = _ANCHOR_OPEN.fullmatch(tag)
+    if match:
+        url = html.unescape(match.group(1)).strip()
+        if _WEB_URL.match(url):
+            return "a", f'<a href="{html.escape(url, quote=True)}">'
+        return None, None
+    match = _CLOSE.fullmatch(tag)
+    if match:
+        return match.group(1).lower(), None
+    return None, None
+
+
+def _inside_anchor(stack: list[tuple[str, int]]) -> bool:
+    return any(name == "a" for name, _ in stack)
+
+
+def _refused_tag(tag: str) -> str:
+    """A link tag is dropped (its label stays), any other tag is shown as text."""
+    return "" if _ANY_ANCHOR.fullmatch(tag) else html.escape(tag)
+
+
+def html_to_plain(text: str) -> str:
+    """Telegram HTML as plain text: tags removed, entities decoded.
+
+    Expects formatter output, where every literal '<', '>' and '&' is already escaped: on raw
+    text a literal "<b>" would be dropped as a tag. A part cut from a long line may start or
+    end inside a tag or an entity; those fragments are dropped too."""
+    text = _CUT_TAIL.sub("", _CUT_HEAD.sub("", text))
+    return html.unescape(_ANY_TAG.sub("", text))
+
+
+def is_entity_parse_error(description: str) -> bool:
+    """True when Telegram refused a message because it could not parse its markup."""
+    return _ENTITY_PARSE_ERROR in description.lower()
 
 
 def _format_table(table_lines: list[str]) -> str:

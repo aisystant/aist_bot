@@ -39,8 +39,8 @@ def test_anchor_tag_with_href_preserved():
 # ─── Все 8 защищённых тегов (open + close) ───
 
 @pytest.mark.parametrize("tag", [
-    "b", "i", "u", "s", "code", "pre", "a", "tg-spoiler"
-])
+    "b", "i", "u", "s", "code", "pre", "tg-spoiler"
+])  # <a> keeps only with a web address: test_anchor_tag_with_href_preserved
 def test_all_whitelisted_open_tags_preserved(tag):
     """Open-тег из whitelist сохраняется без экранирования."""
     result = _inline_format(f"<{tag}>текст</{tag}>")
