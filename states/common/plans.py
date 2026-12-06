@@ -11,11 +11,12 @@
 import logging
 from typing import Optional
 
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
 
 from states.base import BaseState
 from helpers.plan_view import PLAN_DAY, PLAN_REPORT, PLAN_WEEK, plan_view
-from helpers.telegram_format import format_strategy_content
+from helpers.telegram_format import balance_html, format_strategy_content, html_to_plain, is_entity_parse_error
 from helpers.message_split import truncate_safe
 from i18n import t
 
@@ -134,7 +135,7 @@ class PlansState(BaseState):
             text = view.message
             if view.monday:
                 text += "\n\n" + t('plans.not_found_day_monday', lang)
-            await self.send(user, text, parse_mode="HTML", reply_markup=keyboard)
+            await self._send_html(user, text, kind, reply_markup=keyboard)
             return None
 
         text = self._format_content(view.content)
@@ -143,8 +144,18 @@ class PlansState(BaseState):
 
         # text уже HTML (из format_strategy_content) — только делим, не конвертируем
         from helpers.message_split import split_message_safe
-        parts = split_message_safe(text)
+        parts = split_message_safe(balance_html(text))
         for i, part in enumerate(parts):
             rm = keyboard if i == len(parts) - 1 else None
-            await self.send(user, part, parse_mode="HTML", reply_markup=rm)
+            await self._send_html(user, part, kind, reply_markup=rm)
         return None
+
+    async def _send_html(self, user, text: str, kind: str, **kwargs) -> None:
+        """Send Telegram HTML; if Telegram cannot parse its markup, send the same text as plain text."""
+        try:
+            await self.send(user, text, parse_mode="HTML", **kwargs)
+        except TelegramBadRequest as e:
+            if not is_entity_parse_error(e.message):
+                raise
+            logger.warning(f"[plan_view] HTML refused, resent as plain text: kind={kind} len={len(text)} error={e.message}")
+            await self.send(user, html_to_plain(text), parse_mode=None, **kwargs)
