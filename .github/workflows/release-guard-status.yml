@@ -117,9 +117,14 @@ jobs:
             echo "::error::No Smoke Tests (L1+L2) push run on pilot found for ${SHA}."
             exit 1
           fi
+          # The run itself may still be in progress: on a routine pilot push this
+          # workflow is dispatched by a job INSIDE the smoke run, seconds before
+          # the run completes (found by the cold review of PR 531). So the run
+          # status is not required; the two jobs below are the evidence, and a
+          # job that is not finished has no conclusion and is refused.
           read -r run_id run_status run_conclusion <<< "$run_line"
-          if [ "$run_status" != completed ] || [ "$run_conclusion" != success ]; then
-            echo "::error::Newest smoke run ${run_id} for ${SHA} is ${run_status}/${run_conclusion}."
+          if [ "$run_status" = completed ] && [ "$run_conclusion" != success ]; then
+            echo "::error::Newest smoke run ${run_id} for ${SHA} concluded: ${run_conclusion}."
             exit 1
           fi
           jobs_json=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/jobs?per_page=100&filter=latest")
