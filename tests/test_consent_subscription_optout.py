@@ -93,6 +93,8 @@ async def test_deep_link_opt_out_records_refusal_when_no_row(wired):
 async def test_status_shows_subscription_line_and_refusal_button(wired):
     state, _ = wired
     state["subscription"] = True
+    # get_consent turns the active subscription grant into an opt-in row: the real shape.
+    state["consent"] = _consent(True)
     message = _message("status")
 
     await consent_handlers.cmd_consent(message, SimpleNamespace(args="status"))
@@ -111,3 +113,16 @@ async def test_status_without_subscription_row_keeps_old_screen(wired):
     await consent_handlers.cmd_consent(message, SimpleNamespace(args="status"))
 
     assert "по условиям подписки" not in message.answer.await_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_one_user_twin_sync_skips_a_refuser(monkeypatch):
+    from db.queries import consent as consent_queries
+    from db.queries import dt_sync
+
+    monkeypatch.setattr(consent_queries, "has_tracking_opt_out", AsyncMock(return_value=True))
+    get_pool = AsyncMock(side_effect=AssertionError("must not touch the database"))
+    monkeypatch.setattr(dt_sync, "get_pool", get_pool)
+
+    assert await dt_sync.sync_one_user_to_dt(ACCOUNT) is False
+    get_pool.assert_not_awaited()

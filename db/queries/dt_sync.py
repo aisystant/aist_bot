@@ -558,8 +558,14 @@ async def sync_one_user_to_dt(user_id: str) -> bool:
         user_id: Ory UUID пользователя (ключ в digital_twins.user_id)
 
     Returns:
-        True если collect прошёл успешно, False при ошибке.
+        True если collect прошёл успешно, False при ошибке или отказе от учёта.
     """
+    # WP-602 F16: a person who refused tracking gets no twin update from this path either.
+    from db.queries.consent import has_tracking_opt_out
+    if await has_tracking_opt_out(user_id):
+        logger.info("[DT Sync] one-user sync skipped: tracking refused")
+        return False
+
     pool = await get_pool()
     now = datetime.now(timezone.utc)
 

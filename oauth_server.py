@@ -1419,6 +1419,13 @@ async def github_workbook_webhook_handler(request: web.Request) -> web.Response:
             content_type="application/json", status=404,
         )
 
+    # WP-602 F16: a person who refused tracking gives no events and no twin update,
+    # whatever the consent basis (explicit or by subscription).
+    from db.queries.consent import has_tracking_opt_out
+    if await has_tracking_opt_out(dt_user_id):
+        logger.info("[WorkbookWebhook] push by chat_id=%s skipped: tracking refused", chat_id)
+        return web.Response(text='{"ok":true,"skipped":"tracking_refused"}', content_type="application/json")
+
     commit_sha = payload.get("after", "unknown")
 
     # ── Activity Hub: записать событие(я) (lightweight, без импорта activity_hub) ─
