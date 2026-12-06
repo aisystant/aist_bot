@@ -2,8 +2,7 @@
 
 Covers clients.gateway_mcp.GatewayMCPClient.personal_day_plan / personal_week_plan (outcome
 classification), helpers.plan_view.plan_view (the person's date, no guessed date without a time
-zone, one text per outcome, the PLANS_VIA_GATEWAY kill switch) and that neither plan screen reads
-GitHub itself.
+zone, one text per outcome) and that both plan screens take plans from plan_view.
 """
 
 import ast
@@ -114,11 +113,6 @@ async def test_refusals_are_classified(result, outcome):
 # ---- plan_view: what the screen shows
 
 
-@pytest.fixture
-def gateway_on(monkeypatch):
-    monkeypatch.setenv("PLANS_VIA_GATEWAY", "1")
-
-
 def _client(time_zone=(gw.TIME_ZONE_SET, "Asia/Nicosia"), day=(gw.PLAN_OK, DAY), week=(gw.PLAN_OK, WEEK)):
     client = AsyncMock()
     client.person_time_zone.return_value = time_zone
@@ -128,15 +122,11 @@ def _client(time_zone=(gw.TIME_ZONE_SET, "Asia/Nicosia"), day=(gw.PLAN_OK, DAY),
 
 
 async def _view(client, kind, lang="ru"):
-    with patch.object(gw, "gateway_mcp", client), \
-         patch("clients.github_strategy.github_strategy") as github:
-        view = await pv.plan_view(USER, kind, lang)
-    github.assert_not_called()
-    assert not github.method_calls, "the gateway path must not read GitHub"
-    return view
+    with patch.object(gw, "gateway_mcp", client):
+        return await pv.plan_view(USER, kind, lang)
 
 
-async def test_day_plan_is_asked_for_the_persons_own_date(gateway_on):
+async def test_day_plan_is_asked_for_the_persons_own_date():
     client = _client(time_zone=(gw.TIME_ZONE_SET, "Pacific/Kiritimati"))
     view = await _view(client, pv.PLAN_DAY)
     expected = datetime.now(ZoneInfo("Pacific/Kiritimati")).date().isoformat()
@@ -146,7 +136,7 @@ async def test_day_plan_is_asked_for_the_persons_own_date(gateway_on):
 
 @pytest.mark.parametrize("time_zone", [(gw.TIME_ZONE_UNSET, None), (gw.TIME_ZONE_INVALID_STORED, None),
                                        (gw.TIME_ZONE_UNAVAILABLE, None)])
-async def test_without_a_time_zone_no_date_is_guessed_and_the_plan_date_is_named(gateway_on, time_zone):
+async def test_without_a_time_zone_no_date_is_guessed_and_the_plan_date_is_named(time_zone):
     client = _client(time_zone=time_zone)
     view = await _view(client, pv.PLAN_DAY)
     client.personal_day_plan.assert_awaited_once_with(USER, date=None)
@@ -154,18 +144,18 @@ async def test_without_a_time_zone_no_date_is_guessed_and_the_plan_date_is_named
     assert "будущий" not in view.note
 
 
-async def test_without_a_time_zone_a_plan_dated_after_utc_today_is_flagged(gateway_on):
+async def test_without_a_time_zone_a_plan_dated_after_utc_today_is_flagged():
     future = {**DAY, "date": "2026-12-06", "today_utc": "2026-12-05"}
     view = await _view(_client(time_zone=(gw.TIME_ZONE_UNSET, None), day=(gw.PLAN_OK, future)), pv.PLAN_DAY)
     assert "2026-12-06" in view.note and "будущий" in view.note
 
 
-async def test_a_closed_day_is_shown_with_a_mark(gateway_on):
+async def test_a_closed_day_is_shown_with_a_mark():
     view = await _view(_client(day=(gw.PLAN_OK, {**DAY, "day_closed": True})), pv.PLAN_DAY)
     assert view.content == DAY["content"] and "День закрыт" in view.note
 
 
-async def test_missing_day_plan_names_the_date_and_marks_a_monday(gateway_on):
+async def test_missing_day_plan_names_the_date_and_marks_a_monday():
     client = _client(day=(gw.PLAN_MISSING, {"error": "not_found"}))
     with patch.object(pv, "_person_today", AsyncMock(return_value="2026-11-30")):
         view = await _view(client, pv.PLAN_DAY)
@@ -173,7 +163,7 @@ async def test_missing_day_plan_names_the_date_and_marks_a_monday(gateway_on):
 
 
 @pytest.mark.parametrize("kind, tool_kind", [(pv.PLAN_WEEK, "plan"), (pv.PLAN_REPORT, "report")])
-async def test_week_plan_and_report_come_from_the_week_tool(gateway_on, kind, tool_kind):
+async def test_week_plan_and_report_come_from_the_week_tool(kind, tool_kind):
     client = _client()
     view = await _view(client, kind)
     client.personal_week_plan.assert_awaited_once_with(USER, tool_kind)
@@ -189,13 +179,13 @@ async def test_week_plan_and_report_come_from_the_week_tool(gateway_on, kind, to
      (gw.PLAN_AMBIGUOUS, {"sources": ["DS-a", "DS-b"]}, "DS-a, DS-b"),
      (gw.PLAN_MISSING, {}, "Итоги недели не найдены"), (gw.PLAN_UNAVAILABLE, {}, "попробуй позже")],
 )
-async def test_each_refusal_has_its_own_text(gateway_on, outcome, payload, text):
+async def test_each_refusal_has_its_own_text(outcome, payload, text):
     view = await _view(_client(week=(outcome, payload)), pv.PLAN_REPORT)
     assert view.content is None and text in view.message
 
 
 @pytest.mark.parametrize("kind", [pv.PLAN_DAY, pv.PLAN_WEEK])
-async def test_a_cut_plan_says_so(gateway_on, kind):
+async def test_a_cut_plan_says_so(kind):
     view = await _view(_client(day=(gw.PLAN_OK, {**DAY, "truncated": True}), week=(gw.PLAN_OK, {**WEEK, "truncated": True})), kind)
     assert "показано начало" in view.note
 
@@ -208,50 +198,18 @@ async def test_strategist_message_with_a_note_stays_within_the_telegram_limit():
     assert text.startswith(f"<i>{note}</i>")
 
 
-async def test_refusal_text_is_escaped_for_html(gateway_on):
+async def test_refusal_text_is_escaped_for_html():
     view = await _view(_client(week=(gw.PLAN_AMBIGUOUS, {"sources": ["<b>x</b>"]})), pv.PLAN_WEEK)
     assert "<b>" not in view.message and "&lt;b&gt;" in view.message
 
 
-# ---- the kill switch
-
-
-async def test_switch_off_reads_github_the_old_way(monkeypatch):
-    monkeypatch.setenv("PLANS_VIA_GATEWAY", "0")
-    client = _client()
-    github = AsyncMock()
-    github.get_week_plan.return_value = "# WeekPlan W49"
-    github.get_strategy_repo_url.return_value = "https://github.com/o/DS-my-strategy"
-    github.get_strategy_branch.return_value = "main"
-    oauth = AsyncMock()
-    oauth.is_connected.return_value = True
-    oauth.get_strategy_repo.return_value = "o/DS-my-strategy"
-    with patch.object(gw, "gateway_mcp", client), \
-         patch("clients.github_strategy.github_strategy", github), \
-         patch("clients.github_oauth.github_oauth", oauth):
-        view = await pv.plan_view(USER, pv.PLAN_WEEK, "ru")
-    assert view.content == "# WeekPlan W49" and view.repo_url == "https://github.com/o/DS-my-strategy"
-    client.personal_week_plan.assert_not_awaited()
-
-
-@pytest.mark.parametrize("value, expected", [(None, True), ("1", True), ("true", True), ("0", False),
-                                             ("false", False), ("off", False)])
-def test_switch_values(monkeypatch, value, expected):
-    if value is None:
-        monkeypatch.delenv("PLANS_VIA_GATEWAY", raising=False)
-    else:
-        monkeypatch.setenv("PLANS_VIA_GATEWAY", value)
-    assert pv.plans_via_gateway() is expected
-
-
-# ---- neither plan screen reads GitHub itself
+# ---- both plan screens go through plan_view
 
 
 @pytest.mark.parametrize("path", ["states/common/plans.py", "handlers/strategist.py"])
-def test_plan_screens_do_not_import_github_strategy(path):
+def test_plan_screens_use_plan_view(path):
     with open(os.path.join(REPO_ROOT, path), encoding="utf-8") as source:
         tree = ast.parse(source.read())
     modules = {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
     modules |= {alias.name for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
-    assert "clients.github_strategy" not in modules
     assert "helpers.plan_view" in modules

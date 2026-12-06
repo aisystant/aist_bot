@@ -65,5 +65,5 @@ Anti-hallucination): нет реальных данных → честный о�
 
 `tests/test_wp_query_detector.py` — Strong / Weak / Negation / PERSONAL_SIGNALS +
 `format_wp_rows`. `tests/test_wp_registry_gateway.py` — the outcomes of
-`personal_wp_list` and their distinct prompt markers; the question path never
-calls `github_strategy`.
+`personal_wp_list` and their distinct prompt markers; the question path does not
+use the bot's GitHub token.

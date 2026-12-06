@@ -1022,12 +1022,10 @@ donation:
 
 plans:
   day_plan: "每日计划"
-  github_not_connected: "要查看计划，请在 /settings -> 连接 中连接GitHub。"
   not_found_day: "未找到今天的DayPlan。"
   not_found_report: "未找到周总结。"
   not_found_day_monday: "周一不生成每日计划——请查看周计划。"
   not_found_week: "未找到WeekPlan。"
-  repo_not_selected: "请选择策略师仓库。"
   need_signin: "要查看计划，请登录平台：/connect"
   need_subscription: "仓库中的计划需要平台订阅才能查看。"
   repo_not_found: "在已连接到平台的来源中没有找到策略师仓库。请在你的 IWE 空间中连接它。"
@@ -1090,7 +1088,6 @@ github:
 # -----------------------------------------------------------------------------
 strategist:
   truncated: "...（已截断）"
-  open_in_github: "在GitHub中打开"
   github_not_connected: "GitHub未连接。请通过 /github 连接"
   btn_select_repo: "选择策略师仓库"
   repo_not_selected: "未选择策略师仓库。"

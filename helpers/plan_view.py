@@ -1,29 +1,21 @@
 """
 What the plan screens show: day plan, week plan, week report (WP-262 F4).
 
-The only place that decides where a plan comes from. With PLANS_VIA_GATEWAY on (default) the
-platform reads the plan live through the gateway (personal_day_plan, personal_week_plan): it
-finds the governance repository, knows where plans live and which one is the latest; the bot
-keeps no GitHub token or file layout for it. With PLANS_VIA_GATEWAY off the old direct GitHub
-read (clients/github_strategy.py) is used.
+The only place that decides where a plan comes from: the platform reads the plan live through
+the gateway (personal_day_plan, personal_week_plan). It finds the governance repository, knows
+where plans live and which one is the latest; the bot keeps no GitHub token or file layout for it.
 
-PLANS_VIA_GATEWAY is a temporary kill switch for the pilot rollout: it is removed together with
-the old github_strategy reads once the gateway path is out in the production bot (WP-262 F4,
-step 2, peer session 2026-12-05-02).
-
-Both plan screens (states/common/plans.py and handlers/strategist.py) call plan_view() and never
-import github_strategy themselves.
+The kill switch PLANS_VIA_GATEWAY and the old direct GitHub read (clients/github_strategy.py)
+were removed once the gateway path had run a day in the production bot (WP-262 F4, step 2,
+peer session 2026-12-06-01).
 """
 
 import html
 import logging
-import os
-from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from dataclasses import dataclass
+from datetime import datetime
 from typing import Optional
 from zoneinfo import ZoneInfo
-
-from aiogram.types import InlineKeyboardButton
 
 from i18n import t
 
@@ -34,7 +26,6 @@ PLAN_WEEK = "week"
 PLAN_REPORT = "report"
 PLAN_KINDS = (PLAN_DAY, PLAN_WEEK, PLAN_REPORT)
 
-_MOSCOW_TZ = timezone(timedelta(hours=3))
 _NOT_FOUND_KEYS = {PLAN_DAY: 'plans.not_found_day', PLAN_WEEK: 'plans.not_found_week', PLAN_REPORT: 'plans.not_found_report'}
 
 
@@ -46,25 +37,15 @@ class PlanView:
     note: Optional[str] = None
     # Shown instead of a plan (already HTML-escaped).
     message: Optional[str] = None
-    buttons: list = field(default_factory=list)
-    # Old GitHub path only: link to the repository under the plan.
-    repo_url: Optional[str] = None
-    branch: str = "main"
     # The day plan of the person's Monday is missing: the caller offers the week plan instead.
     monday: bool = False
-
-
-def plans_via_gateway() -> bool:
-    return os.getenv("PLANS_VIA_GATEWAY", "1").strip().lower() not in ("0", "false", "no", "off")
 
 
 async def plan_view(chat_id: int, kind: str, lang: str) -> PlanView:
     if kind not in PLAN_KINDS:
         raise ValueError(f"unknown plan kind: {kind}")
-    via_gateway = plans_via_gateway()
-    view = await (_gateway_plan_view if via_gateway else _github_plan_view)(chat_id, kind, lang)
-    logger.info(f"[plan_view] kind={kind} via={'gateway' if via_gateway else 'github'} "
-                f"shown={view.content is not None}")
+    view = await _gateway_plan_view(chat_id, kind, lang)
+    logger.info(f"[plan_view] kind={kind} via=gateway shown={view.content is not None}")
     return view
 
 
@@ -135,27 +116,3 @@ async def _gateway_plan_view(chat_id: int, kind: str, lang: str) -> PlanView:
     if payload.get("truncated"):
         notes.append(t('plans.truncated', lang))
     return PlanView(content=payload["content"], note=html.escape("\n".join(notes)) if notes else None)
-
-
-# --- old direct GitHub read (PLANS_VIA_GATEWAY off) ---
-
-async def _github_plan_view(chat_id: int, kind: str, lang: str) -> PlanView:
-    from clients.github_oauth import github_oauth
-    from clients.github_strategy import github_strategy
-
-    if not await github_oauth.is_connected(chat_id):
-        return PlanView(message=html.escape(t('plans.github_not_connected', lang)),
-                        buttons=[InlineKeyboardButton(text="🔗 GitHub", callback_data="conn_github")])
-    if not await github_oauth.get_strategy_repo(chat_id):
-        return PlanView(message=html.escape(t('plans.repo_not_selected', lang)),
-                        buttons=[InlineKeyboardButton(text="📁 " + t('plans.repo_not_selected', lang),
-                                                      callback_data="strategy_select_repo")])
-    read = {PLAN_DAY: github_strategy.get_day_plan, PLAN_WEEK: github_strategy.get_week_plan,
-            PLAN_REPORT: github_strategy.get_week_report}[kind]
-    content = await read(chat_id)
-    if not content:
-        monday = kind == PLAN_DAY and datetime.now(_MOSCOW_TZ).weekday() == 0
-        return PlanView(message=html.escape(t(_NOT_FOUND_KEYS[kind], lang)), monday=monday)
-    return PlanView(content=content,
-                    repo_url=await github_strategy.get_strategy_repo_url(chat_id),
-                    branch=await github_strategy.get_strategy_branch(chat_id))
