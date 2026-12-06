@@ -131,7 +131,7 @@ def test_generic_table_cell_with_angle_link_is_escaped():
     )
     result = format_strategy_content(plan)
     assert "<inbox" not in result
-    assert "&lt;inbox/WP-561/WP-561.md#SC-561-01&gt;" in result
+    assert "План дня" in result and "inbox/WP-561" not in result
     assert "a &lt; b &amp; c" in result
 
 
@@ -145,3 +145,89 @@ def test_wp_table_cells_are_escaped():
     result = format_strategy_content(plan)
     assert "<draft>" not in result
     assert "Ремонт &lt;draft&gt;" in result
+
+
+# ─── Links in plans (WP-262 F4, 06.12: /plan and /rp showed "[text](path)" raw) ───
+
+def test_link_to_a_repository_file_shows_only_its_label():
+    """A path in the person's repository cannot be opened from Telegram: the label stays, the path goes."""
+    for target in ("../inbox/fleeting-notes.md", "WeekPlan%20W49%202026-11-30.md", "<inbox/WP-561/WP-561.md#SC-561-01>"):
+        result = _inline_format(f"· [Разбор заметок]({target}) — наблюдение")
+        assert result == "· Разбор заметок — наблюдение", target
+
+
+def test_link_to_a_web_address_becomes_an_anchor():
+    result = _inline_format("Изучи руководство: [DS-personal-guide](https://github.com/TserenTserenov/DS-personal-guide)")
+    assert result == 'Изучи руководство: <a href="https://github.com/TserenTserenov/DS-personal-guide">DS-personal-guide</a>'
+
+
+def test_ampersand_in_a_web_address_is_escaped_in_the_anchor():
+    result = _inline_format("[поиск](https://example.com/?a=1&b=2)")
+    assert result == '<a href="https://example.com/?a=1&amp;b=2">поиск</a>'
+
+
+def test_web_address_with_a_quote_is_not_made_a_link():
+    """A quote would end the href attribute: such a target is not a link, only the label stays."""
+    assert _inline_format('[поиск](https://example.com/?b="2")') == "поиск"
+
+
+@pytest.mark.parametrize("target", ["javascript:void0", "tg://resolve?domain=x", "ftp://host/file", "/etc/passwd"])
+def test_link_with_a_non_web_target_loses_the_target(target):
+    result = _inline_format(f"[клик]({target})")
+    assert result == "клик"
+
+
+def test_link_inside_a_code_span_stays_literal():
+    """Telegram refuses entities nested inside <code>: the whole message would be dropped."""
+    result = _inline_format("`[docs](https://example.com)` и [сайт](https://example.com)")
+    assert result == '<code>[docs](https://example.com)</code> и <a href="https://example.com">сайт</a>'
+
+
+def test_web_address_with_balanced_parentheses_is_a_link():
+    result = _inline_format("[Вики](https://ru.wikipedia.org/wiki/Link_(значения)) конец")
+    assert result == '<a href="https://ru.wikipedia.org/wiki/Link_(значения)">Вики</a> конец'
+
+
+def test_picture_syntax_is_handled_like_a_link_without_the_exclamation_mark():
+    assert _inline_format("![Схема](https://example.com/d.png)") == '<a href="https://example.com/d.png">Схема</a>'
+    assert _inline_format("![Схема](pic.png)") == "Схема"
+
+
+def test_two_links_in_one_line_are_both_converted():
+    result = _inline_format("[а](x.md) и [б](https://example.com/b) и [в](../y.md)")
+    assert result == 'а и <a href="https://example.com/b">б</a> и в'
+
+
+def test_label_with_markup_is_escaped_and_formatted_inside_a_link():
+    result = _inline_format("[**важно** <x>](https://example.com)")
+    assert result == '<a href="https://example.com"><b>важно</b> &lt;x&gt;</a>'
+
+
+def test_text_without_a_link_is_unchanged_by_link_handling():
+    assert _inline_format("массив[0] и функция(x) без ссылки") == "массив[0] и функция(x) без ссылки"
+
+
+def test_links_in_table_cells_follow_the_same_rule():
+    from helpers.telegram_format import format_strategy_content
+    plan = (
+        "| Код | Сценарий |\n"
+        "|---|---|\n"
+        "| SC-1 | [Файл](inbox/WP-1/WP-1.md) |\n"
+        "| SC-2 | [Сайт](https://example.com/a?x=1&y=2) |\n"
+    )
+    result = format_strategy_content(plan)
+    assert "](" not in result and "inbox/WP-1" not in result
+    assert "· SC-1 — Файл" in result
+    assert '<a href="https://example.com/a?x=1&amp;y=2">Сайт</a>' in result
+
+
+def test_link_in_a_wp_table_name_cell():
+    from helpers.telegram_format import format_strategy_content
+    plan = (
+        "| # | РП | Бюджет | Статус |\n"
+        "|---|---|---|---|\n"
+        "| 1 | [Ремонт](inbox/WP-1/WP-1.md) | 2h | in_progress |\n"
+    )
+    result = format_strategy_content(plan)
+    assert "](" not in result and "Ремонт" in result
+
