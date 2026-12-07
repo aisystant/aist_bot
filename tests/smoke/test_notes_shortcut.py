@@ -10,12 +10,18 @@ note (marked «Siri») and returns a phrase the shortcut speaks back. Covered:
 - /siri: the key is shown once, "/siri new" replaces it, "/siri off" switches it off.
 """
 
+import ast
 import hashlib
+import inspect
 import json
+from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from aiogram import Router
+from aiogram.types import Message
 
+import handlers
 import oauth_server
 from core.fleeting_notes import NoteOutcome, NoteSource, NoteStatus
 from db.queries import iwe_extension
@@ -353,6 +359,8 @@ async def _siri(
     issued="new-key",
     revoked=True,
     chat_type="private",
+    command="siri",
+    blocker=None,
 ):
     message = _siri_message()
     message.chat.type = chat_type
@@ -374,8 +382,14 @@ async def _siri(
             return_value=revoked,
         ) as revoke,
         patch("handlers.siri.WEBHOOK_URL", "https://bot.example/"),
+        patch(
+            "handlers.siri.notes_blocker",
+            new_callable=AsyncMock,
+            side_effect=blocker if isinstance(blocker, Exception) else None,
+            return_value=blocker,
+        ),
     ):
-        await cmd_siri(message, MagicMock(args=args))
+        await cmd_siri(message, MagicMock(args=args, command=command))
     return message, has, issue, revoke
 
 
@@ -410,7 +424,7 @@ async def test_siri_again_does_not_show_the_key_again():
     issue.assert_not_awaited()
     text = message.answer.call_args[0][0]
     assert "new-key" not in text
-    assert "/siri new" in text and "/siri off" in text
+    assert "/siri_new" in text and "/siri_off" in text
     assert "https://bot.example/api/notes" in text
 
 
@@ -461,7 +475,7 @@ async def test_siri_requires_linked_account():
 
 @pytest.mark.parametrize(
     ("token", "first_step"),
-    [("k-123", "Скопируйте ключ"), (None, "Получите ключ командой /siri new")],
+    [("k-123", "Скопируйте ключ"), (None, "Получите ключ командой /siri_new")],
 )
 def test_production_bot_offers_the_ready_shortcut_instead_of_manual_steps(token, first_step):
     text = setup_text(token, SHORTCUT_TEMPLATE_ENDPOINT)
@@ -475,6 +489,96 @@ def test_production_bot_offers_the_ready_shortcut_instead_of_manual_steps(token,
 def test_production_webhook_url_matches_the_ready_shortcut_address(trailing):
     with patch("handlers.siri.WEBHOOK_URL", "https://aistmebot-production.up.railway.app" + trailing):
         assert notes_endpoint() == SHORTCUT_TEMPLATE_ENDPOINT
+
+
+@pytest.mark.asyncio
+async def test_one_word_command_siri_new_replaces_the_key():
+    message, has, issue, _revoke = await _siri(command="siri_new", has_key=True)
+    has.assert_not_awaited()
+    issue.assert_awaited_once_with("acc-1")
+    assert "new-key" in message.answer.call_args[0][0]
+
+
+@pytest.mark.asyncio
+async def test_one_word_command_siri_off_switches_the_key_off():
+    message, _has, issue, revoke = await _siri(command="siri_off", has_key=True)
+    revoke.assert_awaited_once_with("acc-1")
+    issue.assert_not_awaited()
+    assert "отключены" in message.answer.call_args[0][0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("blocker", "reason"),
+    [
+        (NoteStatus.NO_ACCESS, "нет подписки"),
+        (NoteStatus.NO_GITHUB, "не подключён GitHub"),
+        (NoteStatus.NO_REPO, "не выбран репозиторий"),
+    ],
+)
+async def test_siri_says_what_stops_notes_right_now(blocker, reason):
+    message, _has, _issue, _revoke = await _siri(blocker=blocker)
+    text = message.answer.call_args[0][0]
+    assert "<b>Что нужно:</b>" in text
+    assert f"Сейчас заметка не запишется: {reason}" in text
+    assert "new-key" in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("blocker", [None, RuntimeError("access check is down")])
+async def test_siri_shows_the_key_without_a_warning_when_nothing_is_known_to_block(blocker):
+    message, _has, _issue, _revoke = await _siri(blocker=blocker)
+    text = message.answer.call_args[0][0]
+    assert "new-key" in text and "<b>Что нужно:</b>" in text
+    assert "не запишется" not in text
+
+
+def _routers_in_startup_order(registrations):
+    """The given routers' message handlers, ordered as setup_handlers includes them."""
+    setup = ast.parse(inspect.getsource(handlers.setup_handlers)).body[0]
+    names = [
+        node.value.args[0].id
+        for node in setup.body
+        if isinstance(node, ast.Expr) and getattr(getattr(node.value, "func", None), "attr", "") == "include_router"
+    ]
+    assert set(registrations) <= set(names)
+    pipeline = Router()
+    for name in names:
+        if name in registrations:
+            router = Router(name=name)
+            router.message.handlers.extend(registrations[name].message.handlers)
+            pipeline.include_router(router)
+    return pipeline
+
+
+@pytest.mark.asyncio
+async def test_siri_off_reaches_the_key_while_a_dialog_waits_for_text():
+    from handlers import onboarding, siri
+
+    pipeline = _routers_in_startup_order(
+        {"onboarding_router": onboarding.onboarding_router, "siri_router": siri.siri_router}
+    )
+    message = Message.model_validate(
+        {
+            "message_id": 1,
+            "date": datetime.now(timezone.utc),
+            "chat": {"id": 777, "type": "private"},
+            "from": {"id": 777, "is_bot": False, "first_name": "t"},
+            "text": "/siri_off",
+        }
+    )
+    with (
+        patch("handlers.siri.resolve_ory_id_from_chat", new_callable=AsyncMock, return_value="acc-1"),
+        patch("handlers.siri.revoke_notes_key", new_callable=AsyncMock, return_value=True) as revoke,
+        patch.object(Message, "answer", new_callable=AsyncMock),
+    ):
+        await pipeline.propagate_event(
+            "message",
+            message,
+            bot=MagicMock(),
+            raw_state=onboarding.OnboardingStates.waiting_for_name.state,
+        )
+    revoke.assert_awaited_once_with("acc-1")
 
 
 def test_setup_text_escapes_html():
