@@ -124,7 +124,11 @@ class GitHubOAuthClient:
         Args:
             code: Authorization code из OAuth callback.
             telegram_user_id: ID пользователя (уже проверен через validate_state в callback handler).
+
+        Raises:
+            GitHubAccountNotLinked: GitHub issued a token, but the user has no Ory account.
         """
+        from db.queries.github import GitHubAccountNotLinked, save_github_connection
 
         payload = {
             "client_id": self.client_id,
@@ -154,8 +158,6 @@ class GitHubOAuthClient:
                         # Save first, cache after: a refused write (e.g. no encryption
                         # key, WP-262 F3b) must not leave a connection that works
                         # only until the next restart.
-                        from db.queries.github import save_github_connection
-
                         await save_github_connection(
                             chat_id=telegram_user_id,
                             access_token=access_token,
@@ -182,6 +184,8 @@ class GitHubOAuthClient:
                         )
                         return None
 
+        except GitHubAccountNotLinked:
+            raise
         except Exception as e:
             logger.error(f"GitHub token exchange exception: {e}")
             return None
