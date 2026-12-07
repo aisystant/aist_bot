@@ -27,6 +27,9 @@ VOICE_ALLOWED_CHAT_IDS = os.getenv("VOICE_ALLOWED_CHAT_IDS", "")
 # WP-262 F4: chats whose fleeting notes the platform may write (comma-separated ids).
 # Empty = nobody; there is no "everyone" value on purpose.
 NOTES_PLATFORM_CHAT_IDS = os.getenv("NOTES_PLATFORM_CHAT_IDS", "")
+# WP-629: who may use the concept trainer (/trainer) besides DEVELOPER_CHAT_ID:
+# comma-separated Telegram ids, "*" = everyone, empty = nobody else.
+TRAINER_ALLOWED_CHAT_IDS = os.getenv("TRAINER_ALLOWED_CHAT_IDS", "")
 
 # Claude models: Sonnet для сложных задач, Haiku для простых
 CLAUDE_MODEL_OPUS = "claude-sonnet-4-6"
