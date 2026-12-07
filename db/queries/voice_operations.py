@@ -105,9 +105,14 @@ async def renew_voice_operation(claim: VoiceClaim, lease_seconds=120) -> bool:
         )
 
 
+# Target of a note the platform writes (WP-262 F4): the repository is the platform's business.
+VOICE_PLATFORM_ROUTE = {"via": "platform"}
+
+
 async def bind_voice_target(claim: VoiceClaim, target: dict) -> dict:
-    if set(target) != {"repo", "path", "branch"} or not all(
-        isinstance(v, str) and v for v in target.values()
+    if target != VOICE_PLATFORM_ROUTE and (
+        set(target) != {"repo", "path", "branch"}
+        or not all(isinstance(v, str) and v for v in target.values())
     ):
         raise ValueError("Invalid note target")
     pool = await get_pool()

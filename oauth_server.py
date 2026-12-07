@@ -2848,8 +2848,14 @@ def _client_address(request: web.Request) -> str:
 
 def _notes_say(outcome) -> str:
     """Phrase Siri speaks back for a note outcome (core.fleeting_notes.NoteOutcome)."""
-    from core.fleeting_notes import NoteStatus
+    from dataclasses import replace
 
+    from core.fleeting_notes import NoteStatus, platform_reply
+
+    # A spoken answer carries no link.
+    spoken = platform_reply(replace(outcome, url=None))
+    if spoken:
+        return spoken
     if outcome.status is NoteStatus.SAVED:
         repo_name = (outcome.repo or "").rsplit("/", 1)[-1]
         return f"Записано в быстрые заметки, репозиторий {repo_name}." if repo_name else "Записано в быстрые заметки."
@@ -2871,7 +2877,8 @@ async def notes_shortcut_handler(request: web.Request) -> web.Response:
 
     Auth: X-IWE-Api-Key, the personal notes key from /siri (valid for notes only; the
     server keeps only its fingerprint). Wrong keys are counted per client address.
-    Body JSON: {"text": "<note>"}. Response JSON: {"ok", "say", "url"}, where "say"
+    Body JSON: {"text": "<note>", "request_id": "<optional, same for a resend of one note>"}.
+    Response JSON: {"ok", "say", "url"}, where "say"
     is the phrase the shortcut speaks back (it names the notes repo). No chat
     message is sent: proactive messages go only through the notification layer.
     The note text is never logged.
@@ -2915,7 +2922,10 @@ async def notes_shortcut_handler(request: web.Request) -> web.Response:
     if not voice_enabled_for(chat_id):
         return _notes_reply(False, "Заметки через Siri пока недоступны.", status=403)
 
-    outcome = await save_fleeting_note(chat_id, text, NoteSource.SIRI)
+    request_id = str(body.get("request_id") or "")
+    if request_id and not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", request_id):
+        return _notes_reply(False, "Не понял запрос.", status=400)
+    outcome = await save_fleeting_note(chat_id, text, NoteSource.SIRI, request_id=request_id or None)
     return _notes_reply(outcome.status is NoteStatus.SAVED, _notes_say(outcome), url=outcome.url)
 
 
