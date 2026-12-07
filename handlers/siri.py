@@ -50,28 +50,23 @@ def notes_endpoint() -> str:
     return f"{base}/api/notes"
 
 
-def key_text(token: str) -> str:
+def key_text(token: str, endpoint: str) -> str:
+    """The key together with what to do with it: the ready shortcut, or manual assembly."""
+    ready = f'<a href="{SHORTCUT_TEMPLATE_URL}">Перейдите по ссылке</a> на айфоне и вставьте ключ.'
+    how = ready if endpoint == SHORTCUT_TEMPLATE_ENDPOINT else _manual_steps(endpoint)
     return (
         "🔑 <b>Ваш ключ</b> (нажмите, чтобы скопировать):\n"
         f"<code>{html.escape(token)}</code>\n\n"
-        f"Вставьте его в команду «{SHORTCUT_NAME}» и удалите это сообщение. "
-        "Ключ показан один раз, прежний больше не работает.\n"
+        f"{how}\n"
+        "Потом удалите это сообщение. Ключ показан один раз, прежний больше не работает.\n"
         "Отключить: /siri_off"
-    )
-
-
-def _ready_shortcut_steps() -> str:
-    return (
-        "<b>Настройка:</b>\n"
-        "1. Получите ключ: /siri_key (прежний перестанет работать)\n"
-        f'2. <a href="{SHORTCUT_TEMPLATE_URL}">Перейдите по ссылке</a> на айфоне и вставьте ключ.'
     )
 
 
 def _manual_steps(endpoint: str) -> str:
     url = html.escape(endpoint)
     return (
-        "<b>Настройка вручную</b> (ключ: /siri_key, прежний перестанет работать):\n"
+        "<b>Настройка вручную:</b>\n"
         "1. На айфоне откройте приложение «Команды», внизу вкладка «Команды», справа вверху «+».\n"
         "2. Нажмите «Добавить действие», найдите «Продиктовать текст» и добавьте. Язык: русский.\n"
         "3. Добавьте действие «Получить содержимое URL». В поле адреса вставьте:\n"
@@ -85,17 +80,16 @@ def _manual_steps(endpoint: str) -> str:
     )
 
 
-def setup_text(endpoint: str, blocker: NoteStatus | None = None) -> str:
-    """What the shortcut does, what it needs and how to set it up; blocker=what stops notes now."""
+def setup_text(blocker: NoteStatus | None = None) -> str:
+    """What the shortcut does and needs; the setup itself comes with the key. blocker=what stops notes now."""
     reason = _NOT_READY_REASONS.get(blocker)
     warning = f"\n⚠️ Сейчас не запишется: {reason}." if reason else ""
-    steps = _ready_shortcut_steps() if endpoint == SHORTCUT_TEMPLATE_ENDPOINT else _manual_steps(endpoint)
     return (
         "🎙 <b>Заметки голосом через Siri</b>\n\n"
         f"Скажите «Привет, Siri, {SHORTCUT_NAME}» и продиктуйте мысль: она попадёт в ваши заметки.\n\n"
-        "<b>Нужно:</b> айфон, подписка МИМ и репозиторий GitHub (/github) для заметок."
-        f"{warning}\n\n"
-        f"{steps}\n\n"
+        "Требуется айфон, подписка МИМ и репозиторий GitHub (/github) для заметок."
+        f"{warning}\n"
+        "Получите ключ: /siri_key (если ранее подключали, то после этой команды прежний перестанет работать)\n\n"
         "Отключить: /siri_off"
     )
 
@@ -111,7 +105,7 @@ async def _current_blocker(chat_id: int) -> NoteStatus | None:
 
 @siri_router.message(Command("siri", *_COMMAND_ARGS))
 async def cmd_siri(message: Message, command: CommandObject) -> None:
-    """Explain the setup; issue or switch off the key only on an explicit request."""
+    """Explain the shortcut; issue or switch off the key only on an explicit request."""
     if message.from_user is None:
         return
     if message.chat.type != "private":
@@ -147,6 +141,6 @@ async def cmd_siri(message: Message, command: CommandObject) -> None:
         return
 
     if arg in _KEY_ARGS:
-        await message.answer(key_text(await issue_notes_key(ory_id)), parse_mode="HTML")
+        await message.answer(key_text(await issue_notes_key(ory_id), notes_endpoint()), parse_mode="HTML")
         return
-    await message.answer(setup_text(notes_endpoint(), await _current_blocker(chat_id)), parse_mode="HTML")
+    await message.answer(setup_text(await _current_blocker(chat_id)), parse_mode="HTML")
