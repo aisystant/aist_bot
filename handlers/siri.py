@@ -34,14 +34,14 @@ _KEY_ARGS = {"key", "ключ", "new", "новый"}
 _OFF_ARGS = {"off", "выкл", "отключить"}
 _COMMAND_ARGS = {"siri_key": "key", "siri_new": "key", "siri_off": "off"}
 _NOT_READY_REASONS = {
-    NoteStatus.NO_ACCESS: "нет подписки",
+    NoteStatus.NO_ACCESS: "нет подписки МИМ",
     NoteStatus.NO_GITHUB: "не подключён GitHub (/github)",
     NoteStatus.NO_REPO: "не выбран репозиторий для заметок (/github)",
 }
 SHORTCUT_NAME = "Лови мысль"
 # Shared iCloud copy of the shortcut (WP-262): it asks for the key on install and
 # its address is fixed, so only the bot serving that address may offer the link.
-SHORTCUT_TEMPLATE_URL = "https://www.icloud.com/shortcuts/e1358248b1684af5b5e6dd9b00955ab8"
+SHORTCUT_TEMPLATE_URL = "https://www.icloud.com/shortcuts/43c56a63760d448084c5118810c41ea6"
 SHORTCUT_TEMPLATE_ENDPOINT = "https://aistmebot-production.up.railway.app/api/notes"
 
 
@@ -64,8 +64,7 @@ def _ready_shortcut_steps() -> str:
     return (
         "<b>Настройка:</b>\n"
         "1. Получите ключ: /siri_key (прежний перестанет работать)\n"
-        f'2. <a href="{SHORTCUT_TEMPLATE_URL}">Перейдите по ссылке</a> на айфоне и вставьте ключ.\n\n'
-        "Телефон не на русском? Выберите русский в блоке «Продиктовать текст»."
+        f'2. <a href="{SHORTCUT_TEMPLATE_URL}">Перейдите по ссылке</a> на айфоне и вставьте ключ.'
     )
 
 
@@ -94,7 +93,7 @@ def setup_text(endpoint: str, blocker: NoteStatus | None = None) -> str:
     return (
         "🎙 <b>Заметки голосом через Siri</b>\n\n"
         f"Скажите «Привет, Siri, {SHORTCUT_NAME}» и продиктуйте мысль: она попадёт в ваши заметки.\n\n"
-        "<b>Нужно:</b> айфон, подписка и репозиторий для заметок на GitHub (/github)."
+        "<b>Нужно:</b> айфон, подписка МИМ и репозиторий GitHub (/github) для заметок."
         f"{warning}\n\n"
         f"{steps}\n\n"
         "Отключить: /siri_off"
