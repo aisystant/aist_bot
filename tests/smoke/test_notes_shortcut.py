@@ -19,7 +19,13 @@ import pytest
 import oauth_server
 from core.fleeting_notes import NoteOutcome, NoteSource, NoteStatus
 from db.queries import iwe_extension
-from handlers.siri import cmd_siri, setup_text
+from handlers.siri import (
+    SHORTCUT_TEMPLATE_ENDPOINT,
+    SHORTCUT_TEMPLATE_URL,
+    cmd_siri,
+    notes_endpoint,
+    setup_text,
+)
 from oauth_server import notes_shortcut_handler
 
 TOKEN = "a" * 64
@@ -393,7 +399,9 @@ async def test_first_siri_issues_a_key_and_shows_it_once_with_the_steps():
     text = message.answer.call_args[0][0]
     assert "new-key" in text and "показан один раз" in text
     assert "https://bot.example/api/notes" in text
-    assert "X-IWE-Api-Key" in text and "Заметка в IWE" in text
+    assert "X-IWE-Api-Key" in text and "Лови мысль" in text
+    # The ready shortcut sends to the production address, so another bot must not offer it.
+    assert SHORTCUT_TEMPLATE_URL not in text
 
 
 @pytest.mark.asyncio
@@ -449,6 +457,24 @@ async def test_siri_requires_linked_account():
     assert "/link" in message.answer.call_args[0][0]
     has.assert_not_awaited()
     issue.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("token", "first_step"),
+    [("k-123", "Скопируйте ключ"), (None, "Получите ключ командой /siri new")],
+)
+def test_production_bot_offers_the_ready_shortcut_instead_of_manual_steps(token, first_step):
+    text = setup_text(token, SHORTCUT_TEMPLATE_ENDPOINT)
+    assert f'<a href="{SHORTCUT_TEMPLATE_URL}">' in text
+    assert first_step in text
+    assert "X-IWE-Api-Key" not in text
+    assert ("<code>k-123</code>" in text) == (token is not None)
+
+
+@pytest.mark.parametrize("trailing", ["", "/"])
+def test_production_webhook_url_matches_the_ready_shortcut_address(trailing):
+    with patch("handlers.siri.WEBHOOK_URL", "https://aistmebot-production.up.railway.app" + trailing):
+        assert notes_endpoint() == SHORTCUT_TEMPLATE_ENDPOINT
 
 
 def test_setup_text_escapes_html():
