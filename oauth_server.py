@@ -558,7 +558,26 @@ async def github_callback_handler(request: web.Request) -> web.Response:
             status=400,
         )
 
-    tokens = await github_oauth.exchange_code(code, telegram_user_id)
+    from db.queries.github import GitHubAccountNotLinked
+
+    try:
+        tokens = await github_oauth.exchange_code(code, telegram_user_id)
+    except GitHubAccountNotLinked as e:
+        logger.warning(f"GitHub OAuth: {e}")
+        return web.Response(
+            text="""
+            <html>
+            <head><title>Нужен аккаунт Aisystant</title></head>
+            <body style="font-family: sans-serif; text-align: center; padding: 50px;">
+                <h1>Сначала войдите в аккаунт Aisystant</h1>
+                <p>GitHub подтвердил доступ, но бот не знает, к какому аккаунту его привязать.</p>
+                <p>Вернитесь в Telegram, отправьте /connect, войдите и затем повторите /github.</p>
+            </body>
+            </html>
+            """,
+            content_type="text/html",
+            status=409,
+        )
     if not tokens:
         return web.Response(
             text="""

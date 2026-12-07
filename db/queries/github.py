@@ -18,6 +18,10 @@ from db.queries.token_crypto import encrypt_text_token, require_encryption_key
 logger = get_logger(__name__)
 
 
+class GitHubAccountNotLinked(RuntimeError):
+    """The Telegram user has no Ory account to attach a GitHub token to."""
+
+
 async def get_github_connection(chat_id: int) -> Optional[Dict[str, Any]]:
     """Получить GitHub подключение пользователя (с расшифровкой токена).
 
@@ -60,7 +64,7 @@ async def save_github_connection(
 ) -> None:
     """Сохранить или обновить GitHub подключение (с шифрованием токена).
 
-    user_uuid: Ory UUID пользователя. Если None — пытаемся получить из ory_identity.
+    user_uuid: Ory UUID пользователя. Если None — определяется по chat_id.
     """
     key = require_encryption_key()
     if user_uuid is None:
@@ -68,8 +72,7 @@ async def save_github_connection(
 
     if user_uuid is None:
         # GitHub OAuth callback требует Ory linkage: без user_uuid не сохраняем.
-        # Это не должно происходить в нормальном flow — Ory link обязателен ДО GitHub OAuth.
-        raise RuntimeError(
+        raise GitHubAccountNotLinked(
             f"save_github_connection: no Ory user_uuid for chat_id={chat_id}; user must be linked to Ory first"
         )
 
@@ -265,19 +268,15 @@ async def sync_github_to_user_integrations(
     from db.connection import get_persona_pool
     import json as _json
 
+    account_id = await _get_user_uuid_by_chat_id(chat_id)
+    if account_id is None:
+        logger.warning(
+            f"sync_github_to_user_integrations: no Ory account for chat_id={chat_id}, skipping"
+        )
+        return
+
     pool = await get_persona_pool()
     async with pool.acquire() as conn:
-        row = await conn.fetchrow(
-            'SELECT account_id FROM public.ory_identity WHERE telegram_id = $1', chat_id
-        )
-        if not row or not row['account_id']:
-            logger.warning(
-                f"sync_github_to_user_integrations: no account_id in ory_identity for chat_id={chat_id}, skipping"
-            )
-            return
-
-        account_id = row['account_id']
-
         # WP-253 Gap 1: encrypted as 'pgp:' + base64(...); never plaintext (WP-262 F3b).
         # Legacy plaintext rows (no 'pgp:' prefix) remain readable by Activity Hub.
         stored_token = await encrypt_text_token(conn, access_token)
@@ -302,16 +301,27 @@ async def sync_github_to_user_integrations(
 
 
 async def _get_user_uuid_by_chat_id(chat_id: int):
-    """Получить Ory UUID по telegram chat_id из persona.ory_identity."""
-    try:
-        from db.connection import get_persona_pool
-        pool = await get_persona_pool()
-        async with pool.acquire() as conn:
-            row = await conn.fetchrow(
-                'SELECT account_id FROM public.ory_identity WHERE telegram_id = $1', chat_id
-            )
-            if row and row['account_id']:
-                return row['account_id']
-    except Exception as e:
-        logger.warning(f"_get_user_uuid_by_chat_id: failed to get UUID for chat_id={chat_id}: {e}")
+    """Ory UUID for a Telegram chat: persona.ory_identity, then the bot's own record.
+
+    A new account has no telegram_id in persona until the LMS identity ETL runs, so
+    fall back to public.users.ory_id: the account this chat owner signed in with
+    (link_ory, Digital Twin login, LMS /link, admin script). /unlink keeps that
+    column on purpose, so it stays valid here after unlinking the LMS account.
+    """
+    from db.connection import get_persona_pool, get_pool
+
+    lookups = (
+        (get_persona_pool, 'SELECT account_id FROM public.ory_identity WHERE telegram_id = $1'),
+        (get_pool, 'SELECT ory_id FROM public.users WHERE telegram_id = $1'),
+    )
+    for open_pool, query in lookups:
+        try:
+            pool = await open_pool()
+            async with pool.acquire() as conn:
+                account_id = await conn.fetchval(query, chat_id)
+        except Exception as e:
+            logger.warning(f"_get_user_uuid_by_chat_id: failed to get UUID for chat_id={chat_id}: {e}")
+            continue
+        if account_id:
+            return account_id
     return None
