@@ -7,7 +7,7 @@ note (marked «Siri») and returns a phrase the shortcut speaks back. Covered:
   no proactive chat message, the Siri source;
 - the key: only a fingerprint is stored, one lookup checks a request, a replaced or
   switched-off key stops working, a key issued before hashing is not valid;
-- /siri explains the setup; /siri_key shows the key once, /siri_off switches it off.
+- /siri explains; /siri_key shows the key once with the setup, /siri_off switches it off.
 """
 
 import ast
@@ -31,7 +31,6 @@ from handlers.siri import (
     cmd_siri,
     key_text,
     notes_endpoint,
-    setup_text,
 )
 from oauth_server import notes_shortcut_handler
 
@@ -381,15 +380,14 @@ async def test_siri_outside_private_chat_does_not_touch_keys(chat_type, command)
 
 
 @pytest.mark.asyncio
-async def test_plain_siri_explains_the_setup_and_never_touches_the_key():
+async def test_plain_siri_explains_and_never_touches_the_key():
     message, issue, revoke = await _siri()
     issue.assert_not_awaited()
     revoke.assert_not_awaited()
     text = message.answer.call_args[0][0]
-    assert "Получите ключ" not in text and "/siri_key" in text and "Лови мысль" in text
-    assert "https://bot.example/api/notes" in text and "X-IWE-Api-Key" in text
-    # The ready shortcut sends to the production address, so another bot must not offer it.
-    assert SHORTCUT_TEMPLATE_URL not in text
+    assert "Получите ключ: /siri_key" in text and "Лови мысль" in text
+    # The setup comes with the key, not with the explanation.
+    assert "api/notes" not in text and SHORTCUT_TEMPLATE_URL not in text
 
 
 @pytest.mark.asyncio
@@ -403,6 +401,9 @@ async def test_asking_for_the_key_issues_it_and_shows_it_once(command, args):
     text = message.answer.call_args[0][0]
     assert "<code>new-key</code>" in text and "показан один раз" in text
     assert "/siri_off" in text
+    # Another installation gets manual steps: the ready shortcut sends to the production address.
+    assert "https://bot.example/api/notes" in text and "X-IWE-Api-Key" in text
+    assert SHORTCUT_TEMPLATE_URL not in text
 
 
 @pytest.mark.asyncio
@@ -442,10 +443,10 @@ async def test_siri_requires_linked_account():
     issue.assert_not_awaited()
 
 
-def test_production_bot_offers_the_ready_shortcut_instead_of_manual_steps():
-    text = setup_text(SHORTCUT_TEMPLATE_ENDPOINT)
-    assert f'<a href="{SHORTCUT_TEMPLATE_URL}">' in text
-    assert "/siri_key" in text
+def test_production_bot_sends_the_ready_shortcut_with_the_key():
+    text = key_text("k-123", SHORTCUT_TEMPLATE_ENDPOINT)
+    assert f'<a href="{SHORTCUT_TEMPLATE_URL}">Перейдите по ссылке</a>' in text
+    assert "<code>k-123</code>" in text
     assert "X-IWE-Api-Key" not in text
 
 
@@ -474,7 +475,7 @@ async def test_siri_says_what_stops_notes_right_now(blocker, reason):
 async def test_siri_explains_without_a_warning_when_nothing_is_known_to_block(blocker):
     message, _issue, _revoke = await _siri(blocker=blocker)
     text = message.answer.call_args[0][0]
-    assert "<b>Нужно:</b>" in text
+    assert "Требуется айфон" in text
     assert "не запишется" not in text
     assert "прежний перестанет работать" in text and "/siri_off" in text
 
@@ -527,6 +528,6 @@ async def test_siri_off_reaches_the_key_while_a_dialog_waits_for_text():
     revoke.assert_awaited_once_with("acc-1")
 
 
-def test_texts_escape_html():
-    assert "&lt;k&gt;" in key_text("<k>")
-    assert "a=1&amp;b=2" in setup_text("https://x/api/notes?a=1&b=2")
+def test_key_message_escapes_html():
+    text = key_text("<k>", "https://x/api/notes?a=1&b=2")
+    assert "&lt;k&gt;" in text and "a=1&amp;b=2" in text
