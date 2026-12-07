@@ -5,6 +5,7 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import time
@@ -18,6 +19,21 @@ from aiohttp import web
 from aiogram.types import MessageEntity
 
 from db.connection import get_persona_pool, get_pool
+
+logger = logging.getLogger(__name__)
+
+# Fragments of Telegram error descriptions mapped to the closed set of codes the
+# center stores in delivery_outcome.error_code. The raw description stays here.
+_BAD_REQUEST_CODES = (
+    ("chat not found", "chat_not_found"),
+    ("peer_id_invalid", "peer_id_invalid"),
+    ("message is too long", "message_too_long"),
+)
+_FORBIDDEN_CODES = (
+    ("bot was blocked", "bot_blocked"),
+    ("user is deactivated", "user_deactivated"),
+    ("can't initiate conversation", "cannot_initiate"),
+)
 
 _KIND_RE = re.compile(r"^[a-z][a-z0-9_]{1,62}$")
 _UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
@@ -79,6 +95,16 @@ def _reply(attempt_id: str, outcome: str, status: int = 200, **fields: Any) -> w
 def _consumed_reply(attempt_id: str, outcome: str, status: int = 200, **fields: Any) -> web.Response:
     """Only the handler that consumed and verified this attempt may prove it."""
     return _reply(attempt_id, outcome, status, permit_consumed=True, **fields)
+
+
+def _telegram_error_code(error: Exception, codes: tuple[tuple[str, str], ...], fallback: str) -> str:
+    description = str(getattr(error, "message", "")).lower()
+    return next((code for fragment, code in codes if fragment in description), fallback)
+
+
+def _log_undelivered(outcome: str, kind: str, error_code: str) -> None:
+    """No chat, account or message text: the line only says why a send did not land."""
+    logger.warning("[NCDelivery] outcome=%s kind=%s error_code=%s", outcome, kind, error_code)
 
 
 def _telegram_delivered_at(message: Any) -> str | None:
@@ -214,12 +240,14 @@ async def nc_deliver_handler(request: web.Request) -> web.Response:
     if consumed and consumed.get("_transport_error"):
         return _reply(attempt_id, "rate_limited", status=429, retry_after=5, source="center")
     if not consumed:
+        _log_undelivered("unknown", kind, "permit_not_consumed")
         return _reply(attempt_id, "unknown", phase="pre_send", reason="permit_not_consumed", retryable=False)
     if (
         consumed.get("attempt_id") != attempt_id
         or consumed.get("account_id") != account_id
         or consumed.get("kind") != kind
     ):
+        _log_undelivered("failed", kind, "consume_mismatch")
         return _reply(attempt_id, "failed", phase="pre_send", reason="consume_mismatch", retryable=False)
     payload = consumed.get("payload")
     if (
@@ -227,7 +255,15 @@ async def nc_deliver_handler(request: web.Request) -> web.Response:
         or not isinstance(payload.get("title"), str)
         or not isinstance(payload.get("body"), str)
     ):
-        return _consumed_reply(attempt_id, "failed", phase="pre_send", reason="invalid_payload", retryable=False)
+        _log_undelivered("failed", kind, "invalid_payload")
+        return _consumed_reply(
+            attempt_id,
+            "failed",
+            phase="pre_send",
+            reason="invalid_payload",
+            error_code="invalid_payload",
+            retryable=False,
+        )
     text = f"{payload['title']}\n\n{payload['body']}"
     if isinstance(payload.get("link"), str):
         text += f"\n{payload['link']}"
@@ -240,6 +276,7 @@ async def nc_deliver_handler(request: web.Request) -> web.Response:
         message = await _bot_instance.send_message(chat_id, text, **options)
         delivered_at = _telegram_delivered_at(message)
         if delivered_at is None:
+            _log_undelivered("unknown", kind, "invalid_delivery_time")
             return _consumed_reply(attempt_id, "unknown", reason="invalid_delivery_time")
         return _consumed_reply(attempt_id, "sent", telegram_message_id=message.message_id, delivered_at=delivered_at)
     except Exception as error:
@@ -255,7 +292,24 @@ async def nc_deliver_handler(request: web.Request) -> web.Response:
                 attempt_id, "rate_limited", status=429, retry_after=error.retry_after, source="telegram"
             )
         if isinstance(error, TelegramForbiddenError):
-            return _consumed_reply(attempt_id, "blocked")
+            error_code = _telegram_error_code(error, _FORBIDDEN_CODES, "telegram_forbidden")
+            _log_undelivered("blocked", kind, error_code)
+            return _consumed_reply(attempt_id, "blocked", error_code=error_code)
         if isinstance(error, (TelegramBadRequest, TelegramUnauthorizedError)):
-            return _consumed_reply(attempt_id, "failed", phase="telegram", reason=type(error).__name__, retryable=False)
+            error_code = (
+                "telegram_unauthorized"
+                if isinstance(error, TelegramUnauthorizedError)
+                else _telegram_error_code(error, _BAD_REQUEST_CODES, "telegram_bad_request")
+            )
+            _log_undelivered("failed", kind, error_code)
+            return _consumed_reply(
+                attempt_id,
+                "failed",
+                phase="telegram",
+                reason=type(error).__name__,
+                error_code=error_code,
+                retryable=False,
+            )
+        # The center records no outcome for "unknown", so the log is the only trace.
+        _log_undelivered("unknown", kind, type(error).__name__)
         return _consumed_reply(attempt_id, "unknown", reason=type(error).__name__)

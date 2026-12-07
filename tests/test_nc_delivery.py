@@ -204,7 +204,7 @@ async def test_success_reports_telegram_time_in_utc_across_midnight(env, date, e
         pytest.param(telegram_message(date=1_795_000_000), id="integer"),
     ],
 )
-async def test_invalid_telegram_time_after_send_is_unknown_without_retry(env, message):
+async def test_invalid_telegram_time_after_send_is_unknown_without_retry(env, caplog, message):
     bot = SimpleNamespace(send_message=AsyncMock(return_value=message))
     with (
         patch("core.nc_delivery._consume", new=AsyncMock(return_value=consumed())),
@@ -219,6 +219,7 @@ async def test_invalid_telegram_time_after_send_is_unknown_without_retry(env, me
         "permit_consumed": True,
     }
     bot.send_message.assert_awaited_once()
+    assert "outcome=unknown kind=test_owner_ping error_code=invalid_delivery_time" in caplog.text
 
 
 async def test_replayed_attempt_does_not_send_again_after_timestamp_was_returned(env):
@@ -239,7 +240,7 @@ async def test_replayed_attempt_does_not_send_again_after_timestamp_was_returned
     bot.send_message.assert_awaited_once()
 
 
-async def test_consume_refusal_is_unknown_and_does_not_call_telegram(env):
+async def test_consume_refusal_is_unknown_and_does_not_call_telegram(env, caplog):
     bot = SimpleNamespace(send_message=AsyncMock())
     with (
         patch("core.nc_delivery._consume", new=AsyncMock(return_value=None)),
@@ -252,6 +253,7 @@ async def test_consume_refusal_is_unknown_and_does_not_call_telegram(env):
     assert body["retryable"] is False
     assert "permit_consumed" not in body
     bot.send_message.assert_not_awaited()
+    assert "outcome=unknown kind=test_owner_ping error_code=permit_not_consumed" in caplog.text
 
 
 async def test_missing_channel_does_not_consume_or_call_telegram(env):
@@ -276,7 +278,7 @@ async def test_missing_channel_does_not_consume_or_call_telegram(env):
         {"kind": "marathon_reminders"},
     ],
 )
-async def test_consume_mismatch_does_not_call_telegram(env, mismatch):
+async def test_consume_mismatch_does_not_call_telegram(env, caplog, mismatch):
     bot = SimpleNamespace(send_message=AsyncMock())
     wrong = {**consumed(), **mismatch}
     with (
@@ -288,6 +290,7 @@ async def test_consume_mismatch_does_not_call_telegram(env, mismatch):
     assert json.loads(response.body)["reason"] == "consume_mismatch"
     assert "permit_consumed" not in json.loads(response.body)
     bot.send_message.assert_not_awaited()
+    assert "outcome=failed kind=test_owner_ping error_code=consume_mismatch" in caplog.text
 
 
 async def test_local_limiter_returns_429_before_consume(env):
@@ -306,7 +309,7 @@ async def test_local_limiter_returns_429_before_consume(env):
     bot.send_message.assert_not_awaited()
 
 
-async def test_telegram_uncertainty_is_unknown(env):
+async def test_telegram_uncertainty_is_unknown(env, caplog):
     bot = SimpleNamespace(send_message=AsyncMock(side_effect=TimeoutError("timeout")))
     with (
         patch("core.nc_delivery._consume", new=AsyncMock(return_value=consumed())),
@@ -316,6 +319,7 @@ async def test_telegram_uncertainty_is_unknown(env):
         response = await nc_delivery.nc_deliver_handler(request())
     assert json.loads(response.body)["outcome"] == "unknown"
     assert json.loads(response.body)["permit_consumed"] is True
+    assert "outcome=unknown kind=test_owner_ping error_code=TimeoutError" in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -360,9 +364,43 @@ async def test_invalid_payload_after_matching_consume_proves_consumption_without
         "permit_consumed": True,
         "phase": "pre_send",
         "reason": "invalid_payload",
+        "error_code": "invalid_payload",
         "retryable": False,
     }
     bot.send_message.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "error, outcome, error_code",
+    [
+        (TelegramBadRequest(method=None, message="Bad Request: chat not found"), "failed", "chat_not_found"),
+        (TelegramBadRequest(method=None, message="Bad Request: PEER_ID_INVALID"), "failed", "peer_id_invalid"),
+        (TelegramBadRequest(method=None, message="Bad Request: message is too long"), "failed", "message_too_long"),
+        (TelegramBadRequest(method=None, message="Bad Request: user 42 is odd"), "failed", "telegram_bad_request"),
+        (TelegramUnauthorizedError(method=None, message="Unauthorized"), "failed", "telegram_unauthorized"),
+        (TelegramForbiddenError(method=None, message="Forbidden: bot was blocked by the user"), "blocked", "bot_blocked"),
+        (TelegramForbiddenError(method=None, message="Forbidden: user is deactivated"), "blocked", "user_deactivated"),
+        (
+            TelegramForbiddenError(method=None, message="Forbidden: bot can't initiate conversation with a user"),
+            "blocked",
+            "cannot_initiate",
+        ),
+        (TelegramForbiddenError(method=None, message="Forbidden: something new"), "blocked", "telegram_forbidden"),
+    ],
+)
+async def test_refused_send_names_a_closed_code_without_leaking_the_recipient(env, caplog, error, outcome, error_code):
+    bot = SimpleNamespace(send_message=AsyncMock(side_effect=error))
+    with (
+        patch("core.nc_delivery._consume", new=AsyncMock(return_value=consumed())),
+        patch("core.nc_delivery.get_persona_pool", new=AsyncMock(return_value=Pool(987654321))),
+        patch("oauth_server._bot_instance", bot),
+    ):
+        response = await nc_delivery.nc_deliver_handler(request())
+    body = json.loads(response.body)
+    # The center reads exactly this field into delivery_outcome.error_code.
+    assert (body["outcome"], body["error_code"]) == (outcome, error_code)
+    (line,) = [record.getMessage() for record in caplog.records if record.name == "core.nc_delivery"]
+    assert line == f"[NCDelivery] outcome={outcome} kind=test_owner_ping error_code={error_code}"
 
 
 async def test_bot_not_ready_has_no_consumption_proof(env):
