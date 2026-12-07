@@ -64,7 +64,7 @@ def _ready_shortcut_steps() -> str:
     return (
         "<b>Настройка:</b>\n"
         "1. Получите ключ: /siri_key (прежний перестанет работать)\n"
-        f'2. Добавьте <a href="{SHORTCUT_TEMPLATE_URL}">команду «{SHORTCUT_NAME}»</a> и вставьте ключ.\n\n'
+        f'2. <a href="{SHORTCUT_TEMPLATE_URL}">Перейдите по ссылке</a> на айфоне и вставьте ключ.\n\n'
         "Телефон не на русском? Выберите русский в блоке «Продиктовать текст»."
     )
 
@@ -134,7 +134,7 @@ async def cmd_siri(message: Message, command: CommandObject) -> None:
         return
     ory_id = await resolve_ory_id_from_chat(chat_id)
     if not ory_id:
-        await message.answer("Сначала привяжи аккаунт Aisystant — команда /link")
+        await message.answer("Сначала привяжите аккаунт Aisystant: /link")
         return
 
     arg = _COMMAND_ARGS.get(command.command) or (command.args or "").strip().lower()
