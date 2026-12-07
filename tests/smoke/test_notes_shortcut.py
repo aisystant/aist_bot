@@ -1,13 +1,13 @@
 """WP-384: fleeting notes from Siri / iOS Shortcuts.
 
-POST /api/notes with the personal notes key from /siri saves the text like a typed ".text"
+POST /api/notes with the personal notes key from /siri_key saves the text like a typed ".text"
 note (marked «Siri») and returns a phrase the shortcut speaks back. Covered:
 - the endpoint: key check, wrong keys limited per client address, rate limit, empty and
   oversized text, unlinked account, voice access, the spoken phrase (names the notes repo),
   no proactive chat message, the Siri source;
 - the key: only a fingerprint is stored, one lookup checks a request, a replaced or
   switched-off key stops working, a key issued before hashing is not valid;
-- /siri: the key is shown once, "/siri new" replaces it, "/siri off" switches it off.
+- /siri explains the setup; /siri_key shows the key once, /siri_off switches it off.
 """
 
 import ast
@@ -29,6 +29,7 @@ from handlers.siri import (
     SHORTCUT_TEMPLATE_ENDPOINT,
     SHORTCUT_TEMPLATE_URL,
     cmd_siri,
+    key_text,
     notes_endpoint,
     setup_text,
 )
@@ -131,7 +132,7 @@ async def test_endpoint_without_key_is_rejected(token):
 async def test_endpoint_with_unknown_key_is_rejected():
     response, _validate, save, _bot = await _post({"text": "x"}, account=None)
     assert response.status == 401
-    assert "сири" in _payload(response)["say"]
+    assert "новый в боте" in _payload(response)["say"]
     save.assert_not_awaited()
 
 
@@ -305,18 +306,6 @@ async def test_validate_is_one_lookup_by_the_fingerprint():
 
 
 @pytest.mark.asyncio
-async def test_has_key_counts_only_hashed_keys_so_an_old_encrypted_key_gets_replaced():
-    conn = MagicMock(fetchval=AsyncMock(return_value=None))
-    with patch(
-        "db.queries.iwe_extension.get_persona_pool",
-        new_callable=AsyncMock,
-        return_value=_persona_pool(conn),
-    ):
-        assert await iwe_extension.has_notes_key("acc-1") is False
-    assert conn.fetchval.call_args[0][3] == "sha256:%"
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize(("updated", "expected"), [(1, True), (None, False)])
 async def test_revoke_switches_the_key_off(updated, expected):
     conn = MagicMock(fetchval=AsyncMock(return_value=updated))
@@ -355,7 +344,6 @@ def _siri_message():
 async def _siri(
     args=None,
     ory_id="acc-1",
-    has_key=False,
     issued="new-key",
     revoked=True,
     chat_type="private",
@@ -365,22 +353,9 @@ async def _siri(
     message = _siri_message()
     message.chat.type = chat_type
     with (
-        patch(
-            "handlers.siri.resolve_ory_id_from_chat",
-            new_callable=AsyncMock,
-            return_value=ory_id,
-        ),
-        patch(
-            "handlers.siri.has_notes_key", new_callable=AsyncMock, return_value=has_key
-        ) as has,
-        patch(
-            "handlers.siri.issue_notes_key", new_callable=AsyncMock, return_value=issued
-        ) as issue,
-        patch(
-            "handlers.siri.revoke_notes_key",
-            new_callable=AsyncMock,
-            return_value=revoked,
-        ) as revoke,
+        patch("handlers.siri.resolve_ory_id_from_chat", new_callable=AsyncMock, return_value=ory_id),
+        patch("handlers.siri.issue_notes_key", new_callable=AsyncMock, return_value=issued) as issue,
+        patch("handlers.siri.revoke_notes_key", new_callable=AsyncMock, return_value=revoked) as revoke,
         patch("handlers.siri.WEBHOOK_URL", "https://bot.example/"),
         patch(
             "handlers.siri.notes_blocker",
@@ -390,15 +365,14 @@ async def _siri(
         ),
     ):
         await cmd_siri(message, MagicMock(args=args, command=command))
-    return message, has, issue, revoke
+    return message, issue, revoke
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("chat_type", ["group", "supergroup", "channel"])
-@pytest.mark.parametrize("arg", [None, "new", "off"])
-async def test_siri_outside_private_chat_does_not_read_or_mutate_keys(chat_type, arg):
-    message, has, issue, revoke = await _siri(args=arg, chat_type=chat_type)
-    has.assert_not_awaited()
+@pytest.mark.parametrize("command", ["siri", "siri_key", "siri_off"])
+async def test_siri_outside_private_chat_does_not_touch_keys(chat_type, command):
+    message, issue, revoke = await _siri(command=command, chat_type=chat_type)
     issue.assert_not_awaited()
     revoke.assert_not_awaited()
     text = message.answer.call_args[0][0]
@@ -407,48 +381,46 @@ async def test_siri_outside_private_chat_does_not_read_or_mutate_keys(chat_type,
 
 
 @pytest.mark.asyncio
-async def test_first_siri_issues_a_key_and_shows_it_once_with_the_steps():
-    message, _has, issue, _revoke = await _siri(has_key=False)
-    issue.assert_awaited_once_with("acc-1")
+async def test_plain_siri_explains_the_setup_and_never_touches_the_key():
+    message, issue, revoke = await _siri()
+    issue.assert_not_awaited()
+    revoke.assert_not_awaited()
     text = message.answer.call_args[0][0]
-    assert "new-key" in text and "показан один раз" in text
-    assert "https://bot.example/api/notes" in text
-    assert "X-IWE-Api-Key" in text and "Лови мысль" in text
+    assert "Получите ключ" not in text and "/siri_key" in text and "Лови мысль" in text
+    assert "https://bot.example/api/notes" in text and "X-IWE-Api-Key" in text
     # The ready shortcut sends to the production address, so another bot must not offer it.
     assert SHORTCUT_TEMPLATE_URL not in text
 
 
 @pytest.mark.asyncio
-async def test_siri_again_does_not_show_the_key_again():
-    message, _has, issue, _revoke = await _siri(has_key=True)
-    issue.assert_not_awaited()
-    text = message.answer.call_args[0][0]
-    assert "new-key" not in text
-    assert "/siri_new" in text and "/siri_off" in text
-    assert "https://bot.example/api/notes" in text
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("arg", ["new", "NEW", "новый"])
-async def test_siri_new_replaces_the_key_and_shows_the_new_one(arg):
-    message, has, issue, _revoke = await _siri(args=arg, has_key=True)
-    has.assert_not_awaited()
+@pytest.mark.parametrize(
+    ("command", "args"),
+    [("siri_key", None), ("siri_new", None), ("siri", "key"), ("siri", "NEW"), ("siri", "новый")],
+)
+async def test_asking_for_the_key_issues_it_and_shows_it_once(command, args):
+    message, issue, _revoke = await _siri(command=command, args=args)
     issue.assert_awaited_once_with("acc-1")
-    assert "new-key" in message.answer.call_args[0][0]
+    text = message.answer.call_args[0][0]
+    assert "<code>new-key</code>" in text and "показан один раз" in text
+    assert "/siri_off" in text
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("arg", ["off", "Выкл", "отключить"])
-async def test_siri_off_switches_the_key_off(arg):
-    message, _has, issue, revoke = await _siri(args=arg, has_key=True)
+@pytest.mark.parametrize(
+    ("command", "args"),
+    [("siri_off", None), ("siri", "off"), ("siri", "Выкл"), ("siri", "отключить")],
+)
+async def test_siri_off_switches_the_key_off(command, args):
+    message, issue, revoke = await _siri(command=command, args=args)
     revoke.assert_awaited_once_with("acc-1")
     issue.assert_not_awaited()
-    assert "отключены" in message.answer.call_args[0][0]
+    text = message.answer.call_args[0][0]
+    assert "отключены" in text and "/siri_key" in text
 
 
 @pytest.mark.asyncio
 async def test_siri_off_without_a_key_says_so():
-    message, _has, _issue, _revoke = await _siri(args="off", revoked=False)
+    message, _issue, _revoke = await _siri(command="siri_off", revoked=False)
     assert "Активного ключа нет" in message.answer.call_args[0][0]
 
 
@@ -458,53 +430,29 @@ async def test_siri_unavailable_without_voice_access_shows_the_telegram_id(
 ):
     _endpoint_gate, command_gate = _voice_enabled
     command_gate.return_value = False
-    message, has, issue, _revoke = await _siri()
-    text = message.answer.call_args[0][0]
-    assert "<code>777</code>" in text
-    has.assert_not_awaited()
+    message, issue, _revoke = await _siri(command="siri_key")
+    assert "<code>777</code>" in message.answer.call_args[0][0]
     issue.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_siri_requires_linked_account():
-    message, has, issue, _revoke = await _siri(ory_id=None)
+    message, issue, _revoke = await _siri(command="siri_key", ory_id=None)
     assert "/link" in message.answer.call_args[0][0]
-    has.assert_not_awaited()
     issue.assert_not_awaited()
 
 
-@pytest.mark.parametrize(
-    ("token", "first_step"),
-    [("k-123", "Скопируйте ключ"), (None, "Получите ключ командой /siri_new")],
-)
-def test_production_bot_offers_the_ready_shortcut_instead_of_manual_steps(token, first_step):
-    text = setup_text(token, SHORTCUT_TEMPLATE_ENDPOINT)
+def test_production_bot_offers_the_ready_shortcut_instead_of_manual_steps():
+    text = setup_text(SHORTCUT_TEMPLATE_ENDPOINT)
     assert f'<a href="{SHORTCUT_TEMPLATE_URL}">' in text
-    assert first_step in text
+    assert "/siri_key" in text
     assert "X-IWE-Api-Key" not in text
-    assert ("<code>k-123</code>" in text) == (token is not None)
 
 
 @pytest.mark.parametrize("trailing", ["", "/"])
 def test_production_webhook_url_matches_the_ready_shortcut_address(trailing):
     with patch("handlers.siri.WEBHOOK_URL", "https://aistmebot-production.up.railway.app" + trailing):
         assert notes_endpoint() == SHORTCUT_TEMPLATE_ENDPOINT
-
-
-@pytest.mark.asyncio
-async def test_one_word_command_siri_new_replaces_the_key():
-    message, has, issue, _revoke = await _siri(command="siri_new", has_key=True)
-    has.assert_not_awaited()
-    issue.assert_awaited_once_with("acc-1")
-    assert "new-key" in message.answer.call_args[0][0]
-
-
-@pytest.mark.asyncio
-async def test_one_word_command_siri_off_switches_the_key_off():
-    message, _has, issue, revoke = await _siri(command="siri_off", has_key=True)
-    revoke.assert_awaited_once_with("acc-1")
-    issue.assert_not_awaited()
-    assert "отключены" in message.answer.call_args[0][0]
 
 
 @pytest.mark.asyncio
@@ -517,20 +465,18 @@ async def test_one_word_command_siri_off_switches_the_key_off():
     ],
 )
 async def test_siri_says_what_stops_notes_right_now(blocker, reason):
-    message, _has, _issue, _revoke = await _siri(blocker=blocker)
-    text = message.answer.call_args[0][0]
-    assert "<b>Что нужно:</b>" in text
-    assert f"Сейчас заметка не запишется: {reason}" in text
-    assert "new-key" in text
+    message, _issue, _revoke = await _siri(blocker=blocker)
+    assert f"Сейчас не запишется: {reason}" in message.answer.call_args[0][0]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("blocker", [None, RuntimeError("access check is down")])
-async def test_siri_shows_the_key_without_a_warning_when_nothing_is_known_to_block(blocker):
-    message, _has, _issue, _revoke = await _siri(blocker=blocker)
+async def test_siri_explains_without_a_warning_when_nothing_is_known_to_block(blocker):
+    message, _issue, _revoke = await _siri(blocker=blocker)
     text = message.answer.call_args[0][0]
-    assert "new-key" in text and "<b>Что нужно:</b>" in text
+    assert "<b>Нужно:</b>" in text
     assert "не запишется" not in text
+    assert "прежний перестанет работать" in text and "/siri_off" in text
 
 
 def _routers_in_startup_order(registrations):
@@ -581,7 +527,6 @@ async def test_siri_off_reaches_the_key_while_a_dialog_waits_for_text():
     revoke.assert_awaited_once_with("acc-1")
 
 
-def test_setup_text_escapes_html():
-    text = setup_text("<k>", "https://x/api/notes?a=1&b=2")
-    assert "&lt;k&gt;" in text
-    assert "a=1&amp;b=2" in text
+def test_texts_escape_html():
+    assert "&lt;k&gt;" in key_text("<k>")
+    assert "a=1&amp;b=2" in setup_text("https://x/api/notes?a=1&b=2")

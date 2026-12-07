@@ -1,12 +1,14 @@
-"""WP-384: /siri - personal notes key and setup steps for the «Лови мысль» shortcut.
+"""WP-384: /siri - setup of the «Лови мысль» shortcut and its personal notes key.
 
 The shortcut dictates a note on the iPhone (speech is recognised by iOS), sends the
 text to POST /api/notes with this key, and speaks back where the note went.
 The key is valid only for notes (service iwe_notes_shortcut), separate from the
-browser extension key (/iwe). The server keeps only a fingerprint of the key, so it is
-shown once: `/siri_new` replaces it (the old one stops working), `/siri_off` switches it off.
-The one-word forms are shown to people because Telegram highlights and sends them whole;
-`/siri new` and `/siri off` keep working.
+browser extension key (/iwe). The server keeps only a fingerprint of the key.
+
+/siri explains and never touches the key; /siri_key issues one and shows it once (the
+previous one stops working); /siri_off switches it off. The one-word forms are shown to
+people because Telegram highlights and sends them whole. Older spellings keep working:
+/siri_new, «/siri new», «/siri off».
 """
 
 from __future__ import annotations
@@ -21,20 +23,20 @@ from aiogram.types import Message
 from config.settings import BOT_USERNAME, WEBHOOK_URL
 from core.fleeting_notes import NoteStatus, notes_blocker
 from core.voice_access import voice_enabled_for
-from db.queries.iwe_extension import has_notes_key, issue_notes_key, revoke_notes_key
+from db.queries.iwe_extension import issue_notes_key, revoke_notes_key
 from helpers.dual_write import resolve_ory_id_from_chat
 
 logger = logging.getLogger(__name__)
 
 siri_router = Router(name="siri")
 
-_ROTATE_ARGS = {"new", "новый"}
+_KEY_ARGS = {"key", "ключ", "new", "новый"}
 _OFF_ARGS = {"off", "выкл", "отключить"}
-_COMMAND_ARGS = {"siri_new": "new", "siri_off": "off"}
+_COMMAND_ARGS = {"siri_key": "key", "siri_new": "key", "siri_off": "off"}
 _NOT_READY_REASONS = {
-    NoteStatus.NO_ACCESS: "нет подписки, которая открывает заметки",
-    NoteStatus.NO_GITHUB: "не подключён GitHub, это делается командой /github",
-    NoteStatus.NO_REPO: "не выбран репозиторий для заметок, это делается командой /github",
+    NoteStatus.NO_ACCESS: "нет подписки",
+    NoteStatus.NO_GITHUB: "не подключён GitHub (/github)",
+    NoteStatus.NO_REPO: "не выбран репозиторий для заметок (/github)",
 }
 SHORTCUT_NAME = "Лови мысль"
 # Shared iCloud copy of the shortcut (WP-262): it asks for the key on install and
@@ -48,36 +50,29 @@ def notes_endpoint() -> str:
     return f"{base}/api/notes"
 
 
-def _key_block(token: str | None) -> str:
-    if token:
-        return (
-            "<b>Ваш ключ (показан один раз):</b>\n"
-            f"<code>{html.escape(token)}</code>\n\n"
-            "Вставьте его в команду сейчас, потом посмотреть его нельзя, и удалите это сообщение. "
-            "Потеряли ключ или он попал к другому человеку: /siri_new выдаст новый, старый перестанет работать."
-        )
+def key_text(token: str) -> str:
     return (
-        "Ключ уже выдан и больше не показывается. Нужен новый (старый перестанет работать): /siri_new\n"
-        "Отключить заметки через Siri совсем: /siri_off"
+        "🔑 <b>Ваш ключ</b> (нажмите, чтобы скопировать):\n"
+        f"<code>{html.escape(token)}</code>\n\n"
+        f"Вставьте его в команду «{SHORTCUT_NAME}» и удалите это сообщение. "
+        "Ключ показан один раз, прежний больше не работает.\n"
+        "Отключить: /siri_off"
     )
 
 
-def _ready_shortcut_steps(token: str | None) -> str:
-    get_key = "Скопируйте ключ: он в конце этого сообщения." if token else "Получите ключ командой /siri_new"
+def _ready_shortcut_steps() -> str:
     return (
-        "<b>Как настроить (один раз, на айфоне):</b>\n"
-        f"1. {get_key}\n"
-        f'2. Откройте <a href="{SHORTCUT_TEMPLATE_URL}">готовую команду «{SHORTCUT_NAME}»</a> и добавьте её.\n'
-        "3. Когда телефон спросит ключ, вставьте его.\n"
-        f"4. Скажите «Привет, Siri, {SHORTCUT_NAME}».\n\n"
-        "Если телефон не на русском, откройте команду и в блоке «Продиктовать текст» выберите русский язык."
+        "<b>Настройка:</b>\n"
+        "1. Получите ключ: /siri_key (прежний перестанет работать)\n"
+        f'2. Добавьте <a href="{SHORTCUT_TEMPLATE_URL}">команду «{SHORTCUT_NAME}»</a> и вставьте ключ.\n\n'
+        "Телефон не на русском? Выберите русский в блоке «Продиктовать текст»."
     )
 
 
 def _manual_steps(endpoint: str) -> str:
     url = html.escape(endpoint)
     return (
-        "<b>Как настроить (один раз, 3 минуты):</b>\n"
+        "<b>Настройка вручную</b> (ключ: /siri_key, прежний перестанет работать):\n"
         "1. На айфоне откройте приложение «Команды», внизу вкладка «Команды», справа вверху «+».\n"
         "2. Нажмите «Добавить действие», найдите «Продиктовать текст» и добавьте. Язык: русский.\n"
         "3. Добавьте действие «Получить содержимое URL». В поле адреса вставьте:\n"
@@ -91,33 +86,23 @@ def _manual_steps(endpoint: str) -> str:
     )
 
 
-def _requirements_block(blocker: NoteStatus | None) -> str:
-    block = (
-        "<b>Что нужно:</b> айфон, подписка и подключённый GitHub с выбранным репозиторием "
-        "для заметок (/github)."
-    )
+def setup_text(endpoint: str, blocker: NoteStatus | None = None) -> str:
+    """What the shortcut does, what it needs and how to set it up; blocker=what stops notes now."""
     reason = _NOT_READY_REASONS.get(blocker)
-    if reason:
-        block += f"\n⚠️ Сейчас заметка не запишется: {reason}."
-    return block
-
-
-def setup_text(token: str | None, endpoint: str, blocker: NoteStatus | None = None) -> str:
-    """Shortcut setup for a first-timer; token=None when already issued, blocker=what stops notes now."""
-    steps = _ready_shortcut_steps(token) if endpoint == SHORTCUT_TEMPLATE_ENDPOINT else _manual_steps(endpoint)
+    warning = f"\n⚠️ Сейчас не запишется: {reason}." if reason else ""
+    steps = _ready_shortcut_steps() if endpoint == SHORTCUT_TEMPLATE_ENDPOINT else _manual_steps(endpoint)
     return (
         "🎙 <b>Заметки голосом через Siri</b>\n\n"
-        f"Скажете «Привет, Siri, {SHORTCUT_NAME}», продиктуете мысль, и Siri ответит, куда записала. "
-        "Заметка ляжет туда же, куда заметки с точкой, с пометкой «Siri». "
-        "Команда, настроенная раньше, продолжает работать под своим названием.\n\n"
-        f"{_requirements_block(blocker)}\n\n"
+        f"Скажите «Привет, Siri, {SHORTCUT_NAME}» и продиктуйте мысль: она попадёт в ваши заметки.\n\n"
+        "<b>Нужно:</b> айфон, подписка и репозиторий для заметок на GitHub (/github)."
+        f"{warning}\n\n"
         f"{steps}\n\n"
-        f"{_key_block(token)}"
+        "Отключить: /siri_off"
     )
 
 
 async def _current_blocker(chat_id: int) -> NoteStatus | None:
-    """Best effort: a failed check must not hide the freshly issued key, which is shown only once."""
+    """Best effort: a failed check must not hide the instructions."""
     try:
         return await notes_blocker(chat_id)
     except Exception:
@@ -127,7 +112,7 @@ async def _current_blocker(chat_id: int) -> NoteStatus | None:
 
 @siri_router.message(Command("siri", *_COMMAND_ARGS))
 async def cmd_siri(message: Message, command: CommandObject) -> None:
-    """Issue the personal notes key (once) and show the shortcut setup steps."""
+    """Explain the setup; issue or switch off the key only on an explicit request."""
     if message.from_user is None:
         return
     if message.chat.type != "private":
@@ -156,16 +141,13 @@ async def cmd_siri(message: Message, command: CommandObject) -> None:
     if arg in _OFF_ARGS:
         revoked = await revoke_notes_key(ory_id)
         await message.answer(
-            "Заметки через Siri отключены, ключ больше не работает. Новый ключ: /siri_new"
+            "Заметки через Siri отключены, ключ больше не работает. Новый ключ: /siri_key"
             if revoked
-            else "Активного ключа нет. Выдать ключ: /siri."
+            else "Активного ключа нет. Получить: /siri_key"
         )
         return
 
-    if arg in _ROTATE_ARGS or not await has_notes_key(ory_id):
-        token = await issue_notes_key(ory_id)
-    else:
-        token = None
-    await message.answer(
-        setup_text(token, notes_endpoint(), await _current_blocker(chat_id)), parse_mode="HTML"
-    )
+    if arg in _KEY_ARGS:
+        await message.answer(key_text(await issue_notes_key(ory_id)), parse_mode="HTML")
+        return
+    await message.answer(setup_text(notes_endpoint(), await _current_blocker(chat_id)), parse_mode="HTML")

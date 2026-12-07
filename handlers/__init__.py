@@ -87,7 +87,7 @@ def setup_handlers(dp: AiogramDispatcher, dispatcher: BotDispatcher) -> None:
     dp.include_router(chat_analyst_router)
     # image_router сразу за ним по той же причине (/image, /video); без настроек отдаёт команду дальше.
     dp.include_router(image_router)
-    # WP-384: /siri, /siri_new, /siri_off stay above the dialogs that take any text,
+    # WP-384: /siri, /siri_key, /siri_off stay above the dialogs that take any text,
     # otherwise «/siri_off» becomes someone's name and the key keeps working.
     dp.include_router(siri_router)
     dp.include_router(onboarding_router)
