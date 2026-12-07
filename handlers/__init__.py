@@ -80,6 +80,7 @@ def setup_handlers(dp: AiogramDispatcher, dispatcher: BotDispatcher) -> None:
     from .voice import voice_router
     from .byok import byok_router
     from .image import image_router
+    from .trainer import trainer_router
 
     # chat_analyst_router первым: иначе общий хендлер команд (settings) отвечает на /chat_collect
     # и /chat_digest раньше. Хендлеры модуля отдают событие дальше (SkipHandler), если оно не его.
@@ -127,6 +128,7 @@ def setup_handlers(dp: AiogramDispatcher, dispatcher: BotDispatcher) -> None:
     dp.include_router(reflect_router)
     dp.include_router(slot_router)
     dp.include_router(diagnose_router)
+    dp.include_router(trainer_router)
     dp.include_router(simulator_router)
     dp.include_router(remind_router)
     dp.include_router(marathon_router)

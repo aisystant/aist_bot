@@ -212,6 +212,7 @@ class GatewayMCPClient:
     RETRY_TIMEOUT = GATEWAY_MCP_TIMEOUT
     MAX_RETRIES = 1
     RECORD_CP_TIMEOUT = 15  # секунд; запись самооценки, см. record_cp_assessment
+    TRAINER_TIMEOUT = 15  # seconds; the trainer's first call can wake a sleeping database (WP-629)
 
     FAILURE_THRESHOLD = 2
     RECOVERY_TIME = 60
@@ -1305,6 +1306,32 @@ class GatewayMCPClient:
             "learning_ctx_record_cp_assessment", args,
             telegram_user_id=telegram_user_id, timeout=self.RECORD_CP_TIMEOUT,
         )
+        return self._parse_text_content(result)
+
+    # --- Concept trainer (WP-629): thin calls of the platform's learning_ctx_trainer_* tools ---
+
+    async def trainer_next_task(self, telegram_user_id: int, concept: Optional[str] = None) -> Optional[dict]:
+        """Next task: {task, unfinished} or {task: None, reason}; None when the call failed (see last_call_error)."""
+        result = await self._call("learning_ctx_trainer_next_task", {"concept": concept} if concept else {},
+                                  telegram_user_id=telegram_user_id, timeout=self.TRAINER_TIMEOUT)
+        return self._parse_text_content(result)
+
+    async def trainer_submit_answer(self, telegram_user_id: int, task_id: str, edition: int, attempt_key: str,
+                                    answer: Optional[dict] = None, dont_know: bool = False) -> Optional[dict]:
+        """Answer one task. The same attempt_key with the same answer is a safe repeat (no second record)."""
+        args: dict = {"task_id": task_id, "edition": edition, "attempt_key": attempt_key, "channel": "bot"}
+        if dont_know:
+            args["dont_know"] = True
+        else:
+            args["answer"] = answer
+        result = await self._call("learning_ctx_trainer_submit_answer", args,
+                                  telegram_user_id=telegram_user_id, timeout=self.TRAINER_TIMEOUT)
+        return self._parse_text_content(result)
+
+    async def trainer_my_concept_map(self, telegram_user_id: int) -> Optional[dict]:
+        """The person's concept map in words: {concepts: [{concept, words, attempts}]}."""
+        result = await self._call("learning_ctx_trainer_my_concept_map", {},
+                                  telegram_user_id=telegram_user_id, timeout=self.TRAINER_TIMEOUT)
         return self._parse_text_content(result)
 
     async def get_my_stage(self, telegram_user_id: int) -> Optional[dict]:
