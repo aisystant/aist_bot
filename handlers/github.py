@@ -24,7 +24,15 @@ from aiogram.filters import Command
 
 from clients.github_auth import GitHubAuthUnavailable
 from config import GITHUB_APP_NOTES_ENABLED
-from core.fleeting_notes import NoteOutcome, NoteSource, NoteStatus, notes_blocker, write_note
+from core import platform_notes
+from core.fleeting_notes import (
+    NoteOutcome,
+    NoteSource,
+    NoteStatus,
+    notes_blocker,
+    platform_reply,
+    write_note,
+)
 from db.queries import get_intern
 from db.queries.github_app import get_app_installation
 from i18n import t
@@ -117,8 +125,11 @@ async def cmd_github(message: Message):
         if is_connected:
             await github_oauth.disconnect(telegram_user_id)
             await message.answer(t('github.disconnected', lang))
+            await _revoke_platform_notes(message, telegram_user_id)
         else:
             await message.answer(t('github.not_connected', lang))
+            # Also the way to retry a revocation that failed while disconnecting.
+            await _revoke_platform_notes(message, telegram_user_id)
         return
 
     if subcommand == "clear":
@@ -207,6 +218,11 @@ async def cmd_github(message: Message):
                     )
                 ]
             )
+
+        if platform_notes.enabled_for(telegram_user_id):
+            line, button = await _platform_notes_switch(telegram_user_id)
+            status_lines.append(f"\n{line}")
+            buttons.append([button])
 
         buttons.append(
             [
@@ -347,6 +363,15 @@ async def callback_github_repo_selected(callback: CallbackQuery):
             ]
         )
 
+    if platform_notes.enabled_for(telegram_user_id):
+        inbox = await platform_notes.inbox(telegram_user_id)
+        same = (repo_full_name, repo_full_name.rsplit("/", 1)[-1])
+        if inbox and inbox.get("enabled") and inbox.get("source") not in same:
+            text += (
+                f"\n\nПлатформа всё ещё пишет заметки в прежний репозиторий `{inbox['source']}`."
+            )
+            buttons.append([_platform_notes_button("on", "Переключить платформу на новый")])
+
     keyboard = InlineKeyboardMarkup(inline_keyboard=buttons) if buttons else None
 
     await callback.message.edit_text(
@@ -354,6 +379,98 @@ async def callback_github_repo_selected(callback: CallbackQuery):
         parse_mode="Markdown",
         reply_markup=keyboard,
     )
+
+
+_PLATFORM_NOTES_CALLBACK = "github_platform_notes:"
+
+
+def _platform_notes_button(action: str, label: str) -> InlineKeyboardButton:
+    return InlineKeyboardButton(text=label, callback_data=f"{_PLATFORM_NOTES_CALLBACK}{action}")
+
+
+async def _platform_notes_switch(telegram_user_id: int) -> tuple[str, InlineKeyboardButton]:
+    """Status line and button of the /github screen for a chat on the platform list."""
+    inbox = await platform_notes.inbox(telegram_user_id)
+    if inbox and inbox.get("enabled"):
+        return "Заметки записывает платформа.", _platform_notes_button(
+            "off", "Выключить запись заметок"
+        )
+    if inbox is None:
+        line = "Платформа не ответила: не знаю, кто записывает заметки."
+    else:
+        line = _not_enabled_state(inbox)
+    return line, _platform_notes_button("on", "Включить запись заметок через платформу")
+
+
+def _not_enabled_state(inbox: dict) -> str:
+    """Never switched on: the bot writes. Switched off: nobody does, by the person's choice."""
+    if inbox.get("configured"):
+        return "Запись заметок выключена: заметки не записываются."
+    return "Заметки записывает бот."
+
+
+@github_router.callback_query(F.data.startswith(_PLATFORM_NOTES_CALLBACK))
+async def callback_github_platform_notes(callback: CallbackQuery):
+    """The person's own switch for platform-written notes (their consent to append)."""
+    telegram_user_id = callback.from_user.id
+    if not platform_notes.enabled_for(telegram_user_id):
+        await callback.answer("Пока недоступно.", show_alert=True)
+        return
+    await callback.answer()
+    action = callback.data.removeprefix(_PLATFORM_NOTES_CALLBACK)
+    logger.info("[platform_notes] switch %s requested, chat_id=%d", action, telegram_user_id)
+    reply = (
+        await _switch_platform_notes_on(telegram_user_id)
+        if action == "on"
+        else await _switch_platform_notes_off(telegram_user_id)
+    )
+    await callback.message.answer(reply)
+
+
+async def _switch_platform_notes_on(telegram_user_id: int) -> str:
+    from clients.github_api import github_notes
+
+    target = await github_notes.resolve_target(telegram_user_id)
+    if target is None:
+        return "Сначала выберите репозиторий заметок: /github"
+    problem = await platform_notes.enable(
+        telegram_user_id, target.repo, target.branch, target.path
+    )
+    enabled = f"Включено. Заметки записывает платформа: {target.repo}, файл {target.path}."
+    if not problem:
+        return enabled
+    # The answer may have been lost after the platform saved the choice: say what is stored.
+    inbox = await platform_notes.inbox(telegram_user_id)
+    if inbox is None:
+        return "Не уверен, включилось ли: платформа не ответила. Проверьте /github"
+    if not inbox.get("enabled"):
+        return f"Не включил: {problem}. {_not_enabled_state(inbox)}"
+    same_source = (target.repo, target.repo.rsplit("/", 1)[-1])
+    if inbox.get("source") in same_source and inbox.get("path") == target.path:
+        return enabled
+    return f"Не включил: {problem}. Платформа по-прежнему пишет в прежний ящик ({inbox['source']})."
+
+
+async def _switch_platform_notes_off(telegram_user_id: int) -> str:
+    if await platform_notes.disable(telegram_user_id):
+        return "Выключено: заметки не записываются, пока не включите снова (/github)."
+    return "Не получилось выключить: платформа не ответила. Повторите позже."
+
+
+async def _revoke_platform_notes(message: Message, telegram_user_id: int) -> None:
+    """Disconnecting GitHub in the bot also withdraws the platform's permission to append."""
+    if not platform_notes.enabled_for(telegram_user_id):
+        return
+    inbox = await platform_notes.inbox(telegram_user_id)
+    if inbox is not None and not inbox.get("enabled"):
+        return
+    if await platform_notes.disable(telegram_user_id):
+        await message.answer("Запись заметок через платформу тоже выключена.")
+    else:
+        await message.answer(
+            "Платформа не ответила: запись заметок через неё осталась включённой. "
+            "Повторите /github disconnect"
+        )
 
 
 @github_router.callback_query(F.data == "github_select_knowledge_repo")
@@ -443,6 +560,7 @@ async def callback_github_disconnect(callback: CallbackQuery):
 
     await github_oauth.disconnect(telegram_user_id)
     await callback.answer(t('github.disconnected_alert', lang), show_alert=True)
+    await _revoke_platform_notes(callback.message, telegram_user_id)
 
     await callback.message.edit_text(
         f"*{t('github.disconnected', lang)}*\n\n"
@@ -472,11 +590,14 @@ async def _answer_written(message: Message, outcome: NoteOutcome, lang: str, sou
     """Answer after a write attempt; a voice note also gets an undo button (recognition can be wrong)."""
     if outcome.status is NoteStatus.SAVED:
         keyboard = kb_note_undo(outcome.undo_ref) if source is NoteSource.VOICE and outcome.undo_ref else None
-        await message.answer(t('github.note_saved', lang, url=outcome.url), reply_markup=keyboard)
+        saved = t('github.note_saved', lang, url=outcome.url) if outcome.url else "Записано."
+        await message.answer(saved, reply_markup=keyboard)
     elif outcome.status is NoteStatus.RECONNECT:
         await message.answer(t('github.reconnect_required', lang))
+    elif outcome.status in _NOTE_BLOCKER_REPLIES:
+        await _answer_blocker(message, outcome.status, lang)
     else:
-        await message.answer(t('github.note_error', lang))
+        await message.answer(platform_reply(outcome) or t('github.note_error', lang))
 
 
 @github_router.message(F.text.startswith("."))
@@ -487,6 +608,7 @@ async def handle_fleeting_note(message: Message):
 
 async def process_fleeting_note(
     message: Message, source: NoteSource, *, operation_id=None, target=None, created_at=None, bind_block_hash=None, queue_retry=True,
+    via_platform=None,
 ) -> NoteOutcome | None:
     """Заметка из сообщения, текст которого начинается с точки (набранного или надиктованного).
 
@@ -534,7 +656,7 @@ async def process_fleeting_note(
 
     write_options = {}
     if operation_id is not None or target is not None or created_at is not None or bind_block_hash is not None or not queue_retry:
-        write_options = {"operation_id": operation_id, "target": target, "created_at": created_at, "bind_block_hash": bind_block_hash, "queue_retry": queue_retry}
+        write_options = {"operation_id": operation_id, "target": target, "created_at": created_at, "bind_block_hash": bind_block_hash, "queue_retry": queue_retry, "via_platform": via_platform}
     outcome = await write_note(
         telegram_user_id, note_text, source, message_id=message.message_id, **write_options,
     )

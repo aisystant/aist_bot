@@ -50,6 +50,7 @@ from clients.github_api import (
 )
 from clients.github_auth import GitHubAuthUnavailable
 from config import STT_API_KEY, STT_BASE_URL, STT_MODEL, VOICE_MAX_DURATION_SEC
+from core import platform_notes
 from core.fleeting_notes import NoteOutcome, NoteSource, NoteStatus
 from core.tracing import span
 from core.voice_access import voice_enabled_for
@@ -170,6 +171,7 @@ async def _save_as_note(
     target=None,
     created_at=None,
     bind_block_hash=None,
+    via_platform=None,
 ) -> NoteOutcome | None:
     """Route the text exactly like a typed ".text" fleeting note, marked as spoken."""
     from handlers.github import process_fleeting_note
@@ -182,6 +184,7 @@ async def _save_as_note(
         created_at=created_at,
         bind_block_hash=bind_block_hash,
         queue_retry=False,
+        via_platform=via_platform,
     )
 
 
@@ -348,7 +351,11 @@ async def cmd_voice_off(message: Message) -> None:
 @voice_router.callback_query(F.data.startswith(NOTE_UNDO_PREFIX))
 async def on_note_undo(callback: CallbackQuery) -> None:
     """«Отменить» under a saved voice note: remove exactly that note from the file."""
-    parsed = _parse_undo_ref(callback.data[len(NOTE_UNDO_PREFIX) :])
+    ref = callback.data[len(NOTE_UNDO_PREFIX) :]
+    if ref.startswith(_PLATFORM_UNDO_PREFIX):
+        await _undo_platform_note(callback, ref.removeprefix(_PLATFORM_UNDO_PREFIX))
+        return
+    parsed = _parse_undo_ref(ref)
     if parsed is None:
         await callback.answer(
             "Не получилось отменить: кнопка устарела.", show_alert=True
@@ -368,6 +375,27 @@ async def on_note_undo(callback: CallbackQuery) -> None:
         "↩️ Заметка отменена."
         if status is RemoveStatus.REMOVED
         else ("Не нашёл эту заметку в файле: её уже изменили или удалили.")
+    )
+    await callback.answer()
+    if callback.message:
+        await callback.message.edit_text(text)
+
+
+# "nu:3:<operation>": the platform wrote the note and removes it; "nu:2:…" stays with the bot.
+_PLATFORM_UNDO_PREFIX = "3:"
+
+
+async def _undo_platform_note(callback: CallbackQuery, operation_id: str) -> None:
+    status = await platform_notes.undo(callback.from_user.id, operation_id)
+    if status == "failed":
+        await callback.answer(
+            "Не получилось отменить. Попробуй ещё раз.", show_alert=True
+        )
+        return
+    text = (
+        "↩️ Заметка отменена."
+        if status == "undone"
+        else "Не нашёл эту заметку в файле: её уже изменили или удалили."
     )
     await callback.answer()
     if callback.message:
@@ -634,6 +662,20 @@ async def _process_owned_voice(message, run, state, claim) -> None:
 
 
 async def _write_voice_note(message, run, claim, text) -> None:
+    via_platform = claim.target == voice_ops.VOICE_PLATFORM_ROUTE
+    if claim.target is None and platform_notes.enabled_for(message.chat.id):
+        inbox = await platform_notes.inbox(message.chat.id)
+        if inbox is None:
+            run.outcome = "note_failed"
+            await _offer_voice_retry(
+                message, "Не записано: платформа не ответила. Можно повторить сохранение."
+            )
+            return
+        via_platform = bool(inbox.get("configured"))
+    if via_platform:
+        await _write_voice_note_via_platform(message, run, claim, text)
+        return
+
     async def bind_block_hash(digest):
         return await voice_ops.bind_voice_note_hash(claim, digest)
 
@@ -660,8 +702,25 @@ async def _write_voice_note(message, run, claim, text) -> None:
         target=NoteTarget(**bound),
         created_at=claim.created_at,
         bind_block_hash=bind_block_hash,
+        via_platform=False,
     )
-    if outcome is not None and outcome.status is NoteStatus.SAVED:
+    await _finish_voice_note(message, run, claim, outcome)
+
+
+async def _write_voice_note_via_platform(message, run, claim, text) -> None:
+    """The route is pinned before the first call, so a retry never switches writers."""
+    await voice_ops.bind_voice_target(claim, voice_ops.VOICE_PLATFORM_ROUTE)
+    await _require_voice_lease(claim)
+    outcome = await _save_as_note(
+        message, text, operation_id=claim.operation_id.hex, via_platform=True
+    )
+    await _finish_voice_note(message, run, claim, outcome)
+
+
+async def _finish_voice_note(message, run, claim, outcome) -> None:
+    # A conflict is final too: another retry would meet it again.
+    final = (NoteStatus.SAVED, NoteStatus.REMOVED, NoteStatus.CONFLICT)
+    if outcome is not None and outcome.status in final:
         await voice_ops.complete_voice_operation(
             claim,
             {"kind": "note", "url": outcome.url, "undo_ref": outcome.undo_ref},

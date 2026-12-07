@@ -101,7 +101,7 @@ async def test_endpoint_saves_a_siri_note_and_names_the_repo():
         "url": URL,
     }
     validate.assert_awaited_once_with(TOKEN)
-    save.assert_awaited_once_with(777, "идея про экзоскелет", NoteSource.SIRI)
+    save.assert_awaited_once_with(777, "идея про экзоскелет", NoteSource.SIRI, request_id=None)
     bot.send_message.assert_not_awaited()
 
 

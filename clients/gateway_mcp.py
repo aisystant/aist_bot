@@ -84,7 +84,10 @@ TIME_ZONE_INVALID = "invalid"
 TIME_ZONE_NO_ACCESS = "no_access"
 TIME_ZONE_UNAVAILABLE = "unavailable"
 
-_REDACTED_ARGUMENT_TOOLS = frozenset({"set_person_time_zone"})
+# Arguments of these tools carry the note text, its path or a personal setting.
+_REDACTED_ARGUMENT_TOOLS = frozenset({
+    "set_person_time_zone", "personal_write", "personal_note_inbox", "capture_trace",
+})
 
 # _call() codes meaning "this person has no usable platform pass", as opposed to a gateway failure.
 _NO_PASS_ERRORS = frozenset({"not_authorized", "token_expired", "no_subscription"})
@@ -119,6 +122,28 @@ def _wp_list_error_outcome(result: dict) -> str:
 
 
 _REPO_ACCESS_ERRORS = frozenset({"dependency_access_denied", "github_not_connected"})
+
+
+def _note_answer(result: dict) -> tuple:
+    """(transport, answer) of a note tool result. Nothing from the body is logged."""
+    text = next(
+        (item.get("text") or "" for item in result.get("content", [])
+         if isinstance(item, dict) and item.get("type") == "text"),
+        "",
+    )
+    try:
+        body = json.loads(text)
+    except (TypeError, ValueError):
+        body = None
+    if not result.get("isError"):
+        return ("ok", body) if isinstance(body, dict) else ("unknown", {})
+    if any(marker in text for marker in _ACCESS_REFUSAL_MARKERS):
+        return "no_subscription", {}
+    # The service names these refusals before it writes anything.
+    if result.get("error_code") in ("auth", "validation"):
+        return "refused", {}
+    logger.warning("Gateway: note tool failed, code=%s", result.get("error_code"))
+    return "unknown", {}
 
 
 def _plan_error_outcome(tool_name: str, result: dict) -> tuple:
@@ -723,7 +748,7 @@ class GatewayMCPClient:
         except ImportError:
             pass
 
-        # Arguments of personal settings (the time zone) are not written even at DEBUG.
+        # Arguments of personal settings and notes are not written even at DEBUG.
         shown = "<redacted>" if tool_name in _REDACTED_ARGUMENT_TOOLS else arguments
         logger.debug(f"Gateway: {tool_name}({shown}), user={telegram_user_id}")
 
@@ -800,6 +825,8 @@ class GatewayMCPClient:
                             return data["result"]
                         if "error" in data:
                             error_msg = data["error"].get("message", str(data["error"]))
+                            if tool_name in _REDACTED_ARGUMENT_TOOLS:  # may echo arguments
+                                error_msg = f"<redacted>, code={data['error'].get('code')}"
                             logger.error(f"Gateway JSON-RPC error: {error_msg}")
                             _last_call_error.set("rpc_error")
                             return None
@@ -808,6 +835,8 @@ class GatewayMCPClient:
                         return None
                     else:
                         error = await resp.text()
+                        if tool_name in _REDACTED_ARGUMENT_TOOLS:  # may echo arguments
+                            error = "<redacted>"
                         logger.error(f"Gateway HTTP {resp.status}: {error[:200]}")
                         last_error = f"HTTP {resp.status}"
                         _last_call_error.set("http_error")
@@ -1117,6 +1146,29 @@ class GatewayMCPClient:
             return TIME_ZONE_SAVED
         logger.warning("Gateway: set_person_time_zone gave no confirmation")
         return TIME_ZONE_UNAVAILABLE
+
+    async def note_tool(self, tool_name: str, arguments: dict, telegram_user_id: int,
+                        timeout: float) -> tuple:
+        """One call of a platform note tool (WP-262 F4). Returns (transport, answer):
+        "ok" - the tool answered, answer is its JSON; "no_pass" - no usable sign-in;
+        "no_subscription"; "refused" - rejected before any write; "unavailable" - not sent;
+        "unknown" - possibly sent, the answer is lost. Repeating is the caller's decision."""
+        result = await self._call(tool_name, arguments, telegram_user_id,
+                                  timeout=timeout, best_effort=True)
+        if result is not None:
+            return _note_answer(result)
+        code = _last_call_error.get()
+        if code == "no_subscription":
+            return "no_subscription", {}
+        if code in _NO_PASS_ERRORS:
+            return "no_pass", {}
+        if code in ("circuit_open", "rate_limited"):
+            return "unavailable", {}
+        return "unknown", {}
+
+    def known_ory_id(self, telegram_user_id: int) -> Optional[str]:
+        """Ory identity of the token already in memory; never touches the network or the DB."""
+        return (self._tokens.get(telegram_user_id) or {}).get("ory_id")
 
     async def personal_write(self, source: str, path: str, content: str,
                              message: str, telegram_user_id: int) -> Optional[dict]:
