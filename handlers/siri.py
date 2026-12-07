@@ -1,4 +1,4 @@
-"""WP-384: /siri - personal notes key and setup steps for the «Заметка в IWE» shortcut.
+"""WP-384: /siri - personal notes key and setup steps for the «Лови мысль» shortcut.
 
 The shortcut dictates a note on the iPhone (speech is recognised by iOS), sends the
 text to POST /api/notes with this key, and speaks back where the note went.
@@ -27,7 +27,11 @@ siri_router = Router(name="siri")
 
 _ROTATE_ARGS = {"new", "новый"}
 _OFF_ARGS = {"off", "выкл", "отключить"}
-SHORTCUT_NAME = "Заметка в IWE"
+SHORTCUT_NAME = "Лови мысль"
+# Shared iCloud copy of the shortcut (WP-262): it asks for the key on install and
+# its address is fixed, so only the bot serving that address may offer the link.
+SHORTCUT_TEMPLATE_URL = "https://www.icloud.com/shortcuts/e1358248b1684af5b5e6dd9b00955ab8"
+SHORTCUT_TEMPLATE_ENDPOINT = "https://aistmebot-production.up.railway.app/api/notes"
 
 
 def notes_endpoint() -> str:
@@ -49,13 +53,21 @@ def _key_block(token: str | None) -> str:
     )
 
 
-def setup_text(token: str | None, endpoint: str) -> str:
-    """Step-by-step shortcut setup for someone doing it for the first time; token=None when already issued."""
+def _ready_shortcut_steps(token: str | None) -> str:
+    get_key = "Скопируйте ключ: он в конце этого сообщения." if token else "Получите ключ командой /siri new."
+    return (
+        "<b>Как настроить (один раз, на айфоне):</b>\n"
+        f"1. {get_key}\n"
+        f'2. Откройте <a href="{SHORTCUT_TEMPLATE_URL}">готовую команду «{SHORTCUT_NAME}»</a> и добавьте её.\n'
+        "3. Когда телефон спросит ключ, вставьте его.\n"
+        f"4. Скажите «Привет, Siri, {SHORTCUT_NAME}».\n\n"
+        "Если телефон не на русском, откройте команду и в блоке «Продиктовать текст» выберите русский язык."
+    )
+
+
+def _manual_steps(endpoint: str) -> str:
     url = html.escape(endpoint)
     return (
-        "🎙 <b>Заметки голосом через Siri</b>\n\n"
-        f"Скажете «Привет, Siri, {SHORTCUT_NAME}», продиктуете мысль, и Siri ответит, куда записала. "
-        "Заметка ляжет туда же, куда заметки с точкой, с пометкой «Siri».\n\n"
         "<b>Как настроить (один раз, 3 минуты):</b>\n"
         "1. На айфоне откройте приложение «Команды», внизу вкладка «Команды», справа вверху «+».\n"
         "2. Нажмите «Добавить действие», найдите «Продиктовать текст» и добавьте. Язык: русский.\n"
@@ -66,7 +78,19 @@ def setup_text(token: str | None, endpoint: str) -> str:
         "«Добавить новое поле» → Текст, ключ <code>text</code>, значение - «Продиктованный текст».\n"
         "4. Добавьте «Получить значение из словаря»: ключ <code>say</code>.\n"
         "5. Добавьте «Произнести текст» (подставится «Значение словаря»).\n"
-        f"6. Вверху нажмите имя команды и назовите её «{SHORTCUT_NAME}». Готово.\n\n"
+        f"6. Вверху нажмите имя команды и назовите её «{SHORTCUT_NAME}». Готово."
+    )
+
+
+def setup_text(token: str | None, endpoint: str) -> str:
+    """Shortcut setup for someone doing it for the first time; token=None when already issued."""
+    steps = _ready_shortcut_steps(token) if endpoint == SHORTCUT_TEMPLATE_ENDPOINT else _manual_steps(endpoint)
+    return (
+        "🎙 <b>Заметки голосом через Siri</b>\n\n"
+        f"Скажете «Привет, Siri, {SHORTCUT_NAME}», продиктуете мысль, и Siri ответит, куда записала. "
+        "Заметка ляжет туда же, куда заметки с точкой, с пометкой «Siri». "
+        "Команда, настроенная раньше, продолжает работать под своим названием.\n\n"
+        f"{steps}\n\n"
         f"{_key_block(token)}"
     )
 
