@@ -2875,7 +2875,7 @@ def _notes_reply(ok: bool, say: str, status: int = 200, url: str | None = None) 
 async def notes_shortcut_handler(request: web.Request) -> web.Response:
     """POST /api/notes - a fleeting note from Siri / iOS Shortcuts (WP-384).
 
-    Auth: X-IWE-Api-Key, the personal notes key from /siri (valid for notes only; the
+    Auth: X-IWE-Api-Key, the personal notes key from /siri_key (valid for notes only; the
     server keeps only its fingerprint). Wrong keys are counted per client address.
     Body JSON: {"text": "<note>", "request_id": "<optional, same for a resend of one note>"}.
     Response JSON: {"ok", "say", "url"}, where "say"
@@ -2897,7 +2897,7 @@ async def notes_shortcut_handler(request: web.Request) -> web.Response:
     account_id = await validate_notes_key(token) if token else None
     if not account_id:
         _notes_bad_keys.record(address)
-        return _notes_reply(False, "Ключ не подошёл. Получите новый в боте командой сири.", status=401)
+        return _notes_reply(False, "Ключ не подошёл. Возьмите новый в боте.", status=401)
 
     now = time.monotonic()
     if now - _notes_rate_limit.get(account_id, 0.0) < _NOTES_MIN_INTERVAL_SEC:

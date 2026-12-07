@@ -176,21 +176,6 @@ async def validate_notes_key(token: str) -> str | None:
         )
 
 
-async def has_notes_key(account_id: str) -> bool:
-    pool = await get_persona_pool()
-    async with pool.acquire() as conn:
-        return bool(await conn.fetchval(
-            """
-            SELECT 1
-            FROM public.user_integrations
-            WHERE service = $1 AND account_id = $2::uuid AND active = TRUE AND access_token LIKE $3
-            """,
-            NOTES_SHORTCUT_SERVICE,
-            account_id,
-            _FINGERPRINT_PREFIX + "%",
-        ))
-
-
 async def revoke_notes_key(account_id: str) -> bool:
     """Switch the notes key off. True when there was an active key."""
     pool = await get_persona_pool()
