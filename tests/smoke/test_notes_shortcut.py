@@ -458,6 +458,14 @@ def test_production_webhook_url_matches_the_ready_shortcut_address(trailing):
         assert notes_endpoint() == SHORTCUT_TEMPLATE_ENDPOINT
 
 
+_SETUP_LIST = (
+    "Настройка:\n"
+    "1. Требуется iPhone, подписка МИМ и репозиторий GitHub (/github).\n"
+    "2. Дайте боту команду /siri_key\n"
+    "3. В сообщении получите ключ (прежний перестанет работать) и действуйте по инструкции."
+)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("blocker", "reason"),
@@ -470,8 +478,10 @@ def test_production_webhook_url_matches_the_ready_shortcut_address(trailing):
 async def test_siri_says_what_stops_notes_right_now(blocker, reason):
     message, _issue, _revoke = await _siri(blocker=blocker)
     text = message.answer.call_args[0][0]
+    # The warning stands above the list and does not split it.
     assert f"\n\n⚠️ Сейчас не запишется: {reason}" in text
-    assert "\n" not in text.replace("\n\n", "")
+    assert f".\n\n{_SETUP_LIST}\n\n" in text
+    assert text.index("Сейчас не запишется") < text.index(_SETUP_LIST)
 
 
 @pytest.mark.asyncio
@@ -479,11 +489,8 @@ async def test_siri_says_what_stops_notes_right_now(blocker, reason):
 async def test_siri_explains_without_a_warning_when_nothing_is_known_to_block(blocker):
     message, _issue, _revoke = await _siri(blocker=blocker)
     text = message.answer.call_args[0][0]
-    assert "Требуется iPhone" in text
     assert "не запишется" not in text
-    assert "прежний перестанет работать" in text and "/siri_off" in text
-    # Every line break is an empty line between sentences.
-    assert "\n" not in text.replace("\n\n", "")
+    assert f"репозиторий GitHub.\n\n{_SETUP_LIST}\n\nОтключить: /siri_off" in text
 
 
 def _routers_in_startup_order(registrations):
