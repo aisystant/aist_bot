@@ -83,13 +83,15 @@ def _manual_steps(endpoint: str) -> str:
 def setup_text(blocker: NoteStatus | None = None) -> str:
     """What the shortcut does and needs; the setup itself comes with the key. blocker=what stops notes now."""
     reason = _NOT_READY_REASONS.get(blocker)
-    warning = f"\n⚠️ Сейчас не запишется: {reason}." if reason else ""
+    warning = f"\n\n⚠️ Сейчас не запишется: {reason}." if reason else ""
     return (
         "🎙 <b>Заметки голосом через Siri</b>\n\n"
-        f"Скажите «Привет, Siri, {SHORTCUT_NAME}» и продиктуйте мысль: она попадёт в ваши заметки.\n\n"
-        "Требуется айфон, подписка МИМ и репозиторий GitHub (/github) для заметок."
-        f"{warning}\n"
-        "Получите ключ: /siri_key (если ранее подключали, то после этой команды прежний перестанет работать)\n\n"
+        f"После настройки говорите «Привет, Siri, {SHORTCUT_NAME}» и диктуйте свою мысль, "
+        "которая в виде текста попадет в ваш репозиторий GitHub.\n\n"
+        "Требуется iPhone, подписка МИМ и репозиторий GitHub (/github)."
+        f"{warning}\n\n"
+        "Дайте боту команду /siri_key: получите ключ (прежний перестанет работать) "
+        "и действуйте по инструкции.\n\n"
         "Отключить: /siri_off"
     )
 
