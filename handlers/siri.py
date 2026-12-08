@@ -1,7 +1,7 @@
 """WP-384: /siri - setup of the «Лови мысль» shortcut and its personal notes key.
 
-The shortcut dictates a note on the iPhone (speech is recognised by iOS), sends the
-text to POST /api/notes with this key, and speaks back whether the note was saved.
+The shortcut takes a note by voice on the iPhone (speech is recognised by iOS), sends
+the text to POST /api/notes with this key, and reports whether the note was saved.
 The key is valid only for notes (service iwe_notes_shortcut), separate from the
 browser extension key (/iwe). The server keeps only a fingerprint of the key.
 
@@ -41,7 +41,7 @@ _NOT_READY_REASONS = {
 SHORTCUT_NAME = "Лови мысль"
 # Shared iCloud copy of the shortcut (WP-262): it asks for the key on install and
 # its address is fixed, so only the bot serving that address may offer the link.
-SHORTCUT_TEMPLATE_URL = "https://www.icloud.com/shortcuts/43c56a63760d448084c5118810c41ea6"
+SHORTCUT_TEMPLATE_URL = "https://www.icloud.com/shortcuts/5ab72dd122074943a0f2510b9b5d0f06"
 SHORTCUT_TEMPLATE_ENDPOINT = "https://aistmebot-production.up.railway.app/api/notes"
 
 
@@ -52,14 +52,20 @@ def notes_endpoint() -> str:
 
 def key_text(token: str, endpoint: str) -> str:
     """The key together with what to do with it: the ready shortcut, or manual assembly."""
-    ready = f'<a href="{SHORTCUT_TEMPLATE_URL}">Перейдите по ссылке</a> на iPhone и вставьте ключ.'
-    how = ready if endpoint == SHORTCUT_TEMPLATE_ENDPOINT else _manual_steps(endpoint)
+    if endpoint == SHORTCUT_TEMPLATE_ENDPOINT:
+        how = f'<a href="{SHORTCUT_TEMPLATE_URL}">Перейдите по ссылке</a> на iPhone и вставьте ключ.'
+        # Only the ready shortcut asks «Слушаю» before listening.
+        dictate = "дождитесь «Слушаю» и продиктуйте мысль"
+    else:
+        how = _manual_steps(endpoint)
+        dictate = "продиктуйте мысль"
     return (
         "🔑 <b>Ваш ключ</b> (нажмите, чтобы скопировать):\n"
         f"<code>{html.escape(token)}</code>\n\n"
         f"{how}\n\n"
-        f"Проверьте: скажите «Привет, Siri, {SHORTCUT_NAME}» и продиктуйте мысль. "
-        "Siri ответит «Записано».\n\n"
+        f"Проверьте: скажите «Привет, Siri, {SHORTCUT_NAME}», {dictate}. "
+        "Siri ответит «Записано». С погашенным экраном ответ может не прозвучать: "
+        "проверьте, что заметка появилась в репозитории.\n\n"
         "Потом удалите это сообщение. Ключ показан один раз, прежний больше не работает.\n\n"
         "Отключить: /siri_off"
     )
