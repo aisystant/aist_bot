@@ -102,6 +102,7 @@ def signed_request(*, request_timezone=False):
         ("sent", 200, "sent"),
         ("blocked", 200, "blocked"),
         ("no_channel", 200, "no_channel"),
+        ("chat_not_found", 200, "no_channel"),
         ("rate_limited", 429, "rate_limited"),
         ("failed", 200, "failed"),
         ("unknown", 200, "unknown"),
@@ -141,6 +142,8 @@ async def test_bot_delivery_against_http_stubs(monkeypatch, scenario, expected_s
             return web.json_response({"ok": False, "description": "Too Many Requests", "parameters": {"retry_after": 7}}, status=429)
         if scenario == "unknown":
             await asyncio.sleep(0.2)
+        if scenario == "failed":
+            return web.json_response({"ok": False, "description": "Bad Request: message is too long"}, status=400)
         return web.json_response({"ok": False, "description": "Bad Request: chat not found"}, status=400)
 
     telegram.router.add_post("/sendMessage", send_message)
