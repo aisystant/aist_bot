@@ -301,6 +301,12 @@ async def nc_deliver_handler(request: web.Request) -> web.Response:
                 if isinstance(error, TelegramUnauthorizedError)
                 else _telegram_error_code(error, _BAD_REQUEST_CODES, "telegram_bad_request")
             )
+            if error_code == "chat_not_found":
+                # The account is linked, but Telegram has no such chat: a final
+                # "no channel" (WP-568 F19, pilot decision 08.12). The permit is
+                # consumed, the code stays so the center tells it from "no linked chat".
+                _log_undelivered("no_channel", kind, error_code)
+                return _consumed_reply(attempt_id, "no_channel", error_code=error_code)
             _log_undelivered("failed", kind, error_code)
             return _consumed_reply(
                 attempt_id,

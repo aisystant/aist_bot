@@ -373,7 +373,7 @@ async def test_invalid_payload_after_matching_consume_proves_consumption_without
 @pytest.mark.parametrize(
     "error, outcome, error_code",
     [
-        (TelegramBadRequest(method=None, message="Bad Request: chat not found"), "failed", "chat_not_found"),
+        (TelegramBadRequest(method=None, message="Bad Request: chat not found"), "no_channel", "chat_not_found"),
         (TelegramBadRequest(method=None, message="Bad Request: PEER_ID_INVALID"), "failed", "peer_id_invalid"),
         (TelegramBadRequest(method=None, message="Bad Request: message is too long"), "failed", "message_too_long"),
         (TelegramBadRequest(method=None, message="Bad Request: user 42 is odd"), "failed", "telegram_bad_request"),
