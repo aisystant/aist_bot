@@ -448,6 +448,8 @@ def test_production_bot_sends_the_ready_shortcut_with_the_key():
     assert f'<a href="{SHORTCUT_TEMPLATE_URL}">Перейдите по ссылке</a>' in text
     assert "<code>k-123</code>" in text
     assert "X-IWE-Api-Key" not in text
+    assert "на iPhone и вставьте ключ.\n\nПроверьте: скажите «Привет, Siri, Лови мысль»" in text
+    assert "Siri ответит, куда записала.\n\nПотом удалите это сообщение." in text
 
 
 @pytest.mark.parametrize("trailing", ["", "/"])

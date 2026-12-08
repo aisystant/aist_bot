@@ -52,13 +52,15 @@ def notes_endpoint() -> str:
 
 def key_text(token: str, endpoint: str) -> str:
     """The key together with what to do with it: the ready shortcut, or manual assembly."""
-    ready = f'<a href="{SHORTCUT_TEMPLATE_URL}">Перейдите по ссылке</a> на айфоне и вставьте ключ.'
+    ready = f'<a href="{SHORTCUT_TEMPLATE_URL}">Перейдите по ссылке</a> на iPhone и вставьте ключ.'
     how = ready if endpoint == SHORTCUT_TEMPLATE_ENDPOINT else _manual_steps(endpoint)
     return (
         "🔑 <b>Ваш ключ</b> (нажмите, чтобы скопировать):\n"
         f"<code>{html.escape(token)}</code>\n\n"
-        f"{how}\n"
-        "Потом удалите это сообщение. Ключ показан один раз, прежний больше не работает.\n"
+        f"{how}\n\n"
+        f"Проверьте: скажите «Привет, Siri, {SHORTCUT_NAME}» и продиктуйте мысль. "
+        "Siri ответит, куда записала.\n\n"
+        "Потом удалите это сообщение. Ключ показан один раз, прежний больше не работает.\n\n"
         "Отключить: /siri_off"
     )
 
@@ -67,7 +69,7 @@ def _manual_steps(endpoint: str) -> str:
     url = html.escape(endpoint)
     return (
         "<b>Настройка вручную:</b>\n"
-        "1. На айфоне откройте приложение «Команды», внизу вкладка «Команды», справа вверху «+».\n"
+        "1. На iPhone откройте приложение «Команды», внизу вкладка «Команды», справа вверху «+».\n"
         "2. Нажмите «Добавить действие», найдите «Продиктовать текст» и добавьте. Язык: русский.\n"
         "3. Добавьте действие «Получить содержимое URL». В поле адреса вставьте:\n"
         f"<code>{url}</code>\n"
