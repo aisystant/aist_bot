@@ -3,19 +3,18 @@ CP-assessment queries — WP-318 Ф6.
 
 # see DP.SC.132, DP.ROLE.042, PD.FORM.089 §6.1 v5.0 (WP-370: MANDATORY_SLOTS=5, cp.iwe→informational, bottleneck=None при stage≥4)
 
-Читает/пишет learning.cp_assessments через learning-pool.
+Читает learning.cp_assessments через learning-pool. Запись самооценки идёт через инструмент службы учебного контекста
+(WP-578 Ф21), прямой записи в таблицу из бота нет.
 Privacy: только UUID + числа + коды слотов, без raw-текста.
 """
 from __future__ import annotations
 
 import json
-import logging
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Optional
 
 from db.connection import get_learning_pool
 
-logger = logging.getLogger(__name__)
 
 MANDATORY_SLOTS = ["cp.rhy", "cp.wld", "cp.skl", "cp.int", "cp.agt"]  # WP-370: align with PD.FORM.089 v5.0 (17 мая 2026) — cp.iwe → informational
 CP_TTL_DAYS = 180
@@ -180,65 +179,3 @@ async def get_latest_cp_assessment(account_id: str, only_valid: bool = True) -> 
         if r.get(f):
             r[f] = r[f].isoformat()
     return r
-
-
-async def save_cp_assessment(
-    account_id: str,
-    cp_scores: dict,
-    source: str,
-    interface: str,
-    questions_count: Optional[int] = None,
-    rcs_version: str = "v5.0",  # WP-370: align with PD.FORM.089 v5.0 (cp.iwe → informational, derive cp.skl)
-) -> int:
-    """Вычислить профиль и вставить в learning.cp_assessments. Возвращает id."""
-    profile = compute_cp_stage(cp_scores)
-    valid_until = datetime.now(timezone.utc) + timedelta(days=CP_TTL_DAYS)
-    pool = await get_learning_pool()
-    async with pool.acquire() as conn:
-        row_id = await conn.fetchval(
-            """INSERT INTO learning.cp_assessments
-               (account_id, stage, bottleneck_slot, recommended_stream, skip_to_stage,
-                cp_scores, source, interface, questions_count, rcs_version, valid_until)
-               VALUES ($1::uuid, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10, $11)
-               RETURNING id""",
-            account_id,
-            profile["stage"],
-            profile["bottleneck_slot"],
-            profile["recommended_stream"],
-            profile["skip_to_stage"],
-            json.dumps(cp_scores),
-            source,
-            interface,
-            questions_count,
-            rcs_version,
-            valid_until,
-        )
-
-        # WP-368 Ф6 (R8.1/R8.3): fire-and-forget событие cp_assessment_recorded в
-        # КАНОНИЧЕСКУЮ шину public.domain_event (в learning-БД). occurred_at = timestamptz
-        # → aware datetime ОК (исключение из правила naive-datetime 10.6, колонка aware).
-        # Сбой emit не должен ронять уже сохранённый снимок.
-        try:
-            occurred_at = datetime.now(timezone.utc)
-            await conn.execute(
-                """INSERT INTO public.domain_event
-                     (source, external_id, event_type, schema_version, payload, account_id, occurred_at)
-                   VALUES ($1, $2, $3, $4, $5::jsonb, $6::uuid, $7)
-                   ON CONFLICT (source, external_id) DO NOTHING""",
-                "cp-assessment",
-                f"cp_assessment_recorded-{account_id}-{row_id}",
-                "cp_assessment_recorded",
-                "v1",
-                json.dumps({"source": "cp-assessment", "char_keys": list(cp_scores.keys()),
-                            "assessment_id": row_id, "stage": profile["stage"]}),
-                account_id,
-                occurred_at,
-            )
-        except Exception as ev_e:
-            logger.warning("[cp_assessment] cp_assessment_recorded emit failed (non-fatal): %s", ev_e)
-
-    logger.info(
-        "[cp_assessment] saved id=%s account=%s stage=%s bottleneck=%s",
-        row_id, account_id, profile["stage"], profile["bottleneck_slot"],
-    )
-    return row_id

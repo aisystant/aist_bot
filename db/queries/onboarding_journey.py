@@ -84,7 +84,7 @@ async def write_last_nudge_at(account_id: str) -> bool:
 async def sync_cp_stage_to_onboarding_state(account_id: str, cp_stage: int) -> bool:
     """Мгновенно синхронизировать cp_stage и has_diagnosis в onboarding_state (mini-sync).
 
-    WP-349: вызывается после save_cp_assessment для немедленного отражения ступени.
+    WP-349: вызывается после записи самооценки для немедленного отражения ступени.
     Fail-safe — batch-sync исправит на следующем tick, если этот вызов упадёт.
     UPSERT создаёт строку, если onboarding_controller ещё не успел (race-safe).
     """
