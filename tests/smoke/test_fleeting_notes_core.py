@@ -131,10 +131,9 @@ async def test_write_note_hands_the_source_label_to_the_notes_client(source, lab
 
 
 @pytest.mark.asyncio
-async def test_saved_outcome_has_link_repo_and_undo_reference():
+async def test_saved_outcome_has_link_and_undo_reference():
     outcome, _ = await _run(lambda: fn.write_note(777, "текст", NoteSource.VOICE))
     assert outcome.url == "https://github.com/owner/notes/blob/main/fleeting-notes.md"
-    assert outcome.repo == "owner/notes"
     assert (
         outcome.undo_ref
         == f"2:{SAVED['operation_id']}:0123456789ab:{SAVED['target_hash']}"

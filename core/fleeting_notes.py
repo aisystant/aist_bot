@@ -62,7 +62,6 @@ class NoteStatus(Enum):
 class NoteOutcome:
     status: NoteStatus
     url: str | None = None
-    repo: str | None = None
     undo_ref: str | None = None
     write_ref: dict | None = None
     reason: str | None = None
@@ -284,7 +283,6 @@ async def _write_via_platform(
     return NoteOutcome(
         status,
         url=result.url,
-        repo=source_ref.get("repo"),
         undo_ref=f"3:{operation_id}" if source is NoteSource.VOICE else None,
     )
 
@@ -366,7 +364,6 @@ def _saved_outcome(result: dict) -> NoteOutcome:
     return NoteOutcome(
         NoteStatus.SAVED,
         url=f"https://github.com/{repo}/blob/{branch}/{result['path']}",
-        repo=repo,
         undo_ref=undo_ref,
         write_ref=result,
     )
