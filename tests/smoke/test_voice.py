@@ -98,6 +98,14 @@ def _bot_not_waiting_for_reply():
         yield waiting
 
 
+@pytest.fixture(autouse=True)
+def _subscribed():
+    with patch(
+        "core.access.access_layer.has_access", new_callable=AsyncMock, return_value=True
+    ) as has_access:
+        yield has_access
+
+
 def _voice_message(duration: int = 10, chat_type: str = "private") -> MagicMock:
     """Minimal Message mock carrying a voice message."""
     msg = MagicMock()
@@ -238,6 +246,28 @@ async def test_voice_requires_account():
         await on_voice(msg)
     msg.answer.assert_awaited_once()
     assert "Подключить аккаунт" in msg.answer.call_args[0][0]
+
+
+@pytest.mark.asyncio
+async def test_voice_without_subscription_is_never_recognised(_subscribed):
+    _subscribed.return_value = False
+    msg = _voice_message()
+    with (
+        _ready_user() as (stt, _note, _ask),
+        patch("handlers.voice.get_intern", new_callable=AsyncMock, return_value=None),
+        patch(
+            "core.access.access_layer.get_paywall",
+            new_callable=AsyncMock,
+            return_value=("paywall", None),
+        ),
+    ):
+        await on_voice(msg)
+    _subscribed.assert_awaited_once_with(12345, "notes")
+    msg.bot.download.assert_not_awaited()
+    stt.assert_not_awaited()
+    msg.reply.assert_not_awaited()
+    msg.answer.assert_awaited_once()
+    assert msg.answer.call_args[0][0] == "paywall"
 
 
 @pytest.mark.asyncio

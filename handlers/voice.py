@@ -9,6 +9,7 @@ Implements DP.SC.178 "IWE voice channel (input)":
 - «заметка …» forces a note, a transcript that starts with the word «вопрос» becomes a
   typed "?" question (consultation via the state machine);
 - the audio is not stored and the transcript is not logged;
+- nothing is downloaded or recognised without the subscription that notes require;
 - a separate consent gate for voice processing (scope voice_processing); a voice message
   sent before the consent is processed right after the user agrees;
 - only for chats allowed by core.voice_access; a voice message is not claimed when
@@ -512,6 +513,18 @@ async def _process_voice(
             "🔐 Для голосовых нужно подключить аккаунт Aisystant.\n\n"
             "Нажми /settings → «Подключить аккаунт» и повтори голосовое."
         )
+        return
+
+    # Recognition costs the platform money, so the subscription is checked before it.
+    from core.access import access_layer
+
+    if not await access_layer.has_access(chat_id, "notes"):
+        run.outcome = "no_subscription"
+        intern = await get_intern(chat_id)
+        text, keyboard = await access_layer.get_paywall(
+            "notes", (intern or {}).get("language") or "ru"
+        )
+        await message.answer(text, parse_mode="Markdown", reply_markup=keyboard)
         return
 
     if not await get_consent_grant(account_id, _VOICE_CONSENT_SCOPE):

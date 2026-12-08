@@ -300,6 +300,9 @@ async def voice_runtime(pool, monkeypatch):
     monkeypatch.setattr(fleeting_notes, "capture_note_trace", trace)
     monkeypatch.setattr(voice, "voice_enabled_for", lambda _chat: True)
     monkeypatch.setattr(
+        "core.access.access_layer.has_access", AsyncMock(return_value=True)
+    )
+    monkeypatch.setattr(
         voice, "resolve_ory_id_from_chat", AsyncMock(return_value="account")
     )
     monkeypatch.setattr(voice, "set_consent_grant", AsyncMock())
