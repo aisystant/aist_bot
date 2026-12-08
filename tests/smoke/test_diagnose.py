@@ -38,7 +38,6 @@ class TestDiagnoseImports:
         from db.queries.cp_assessment import (
             compute_cp_stage,
             get_latest_cp_assessment,
-            save_cp_assessment,
             MANDATORY_SLOTS,
             CP_TTL_DAYS,
         )
@@ -47,6 +46,12 @@ class TestDiagnoseImports:
         assert set(MANDATORY_SLOTS) == {"cp.rhy", "cp.wld", "cp.skl", "cp.int", "cp.agt"}
         assert "cp.iwe" not in MANDATORY_SLOTS  # informational по v5.0
         assert CP_TTL_DAYS == 180
+
+    def test_bot_has_no_direct_cp_assessment_writer(self):
+        # WP-578 Ф21.4: the self-assessment is written by the learning-context service tool only;
+        # the bot's own INSERT path was removed and its table right is revoked separately.
+        import db.queries.cp_assessment as cp_queries
+        assert not hasattr(cp_queries, "save_cp_assessment")
 
     def test_import_progress_labels(self):
         from states.utilities.progress import ProgressState
