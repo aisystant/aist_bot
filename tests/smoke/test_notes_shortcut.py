@@ -448,8 +448,18 @@ def test_production_bot_sends_the_ready_shortcut_with_the_key():
     assert f'<a href="{SHORTCUT_TEMPLATE_URL}">Перейдите по ссылке</a>' in text
     assert "<code>k-123</code>" in text
     assert "X-IWE-Api-Key" not in text
-    assert "на iPhone и вставьте ключ.\n\nПроверьте: скажите «Привет, Siri, Лови мысль»" in text
-    assert "Siri ответит «Записано».\n\nПотом удалите это сообщение." in text
+    assert (
+        "на iPhone и вставьте ключ.\n\nПроверьте: скажите «Привет, Siri, Лови мысль», "
+        "дождитесь «Слушаю» и продиктуйте мысль. Siri ответит «Записано». С погашенным экраном "
+        "ответ может не прозвучать: проверьте, что заметка появилась в репозитории."
+        "\n\nПотом удалите это сообщение."
+    ) in text
+
+
+def test_manual_assembly_does_not_promise_the_ready_shortcut_prompt():
+    text = key_text("k-123", "https://pilot.example/api/notes")
+    assert "«Привет, Siri, Лови мысль», продиктуйте мысль." in text
+    assert "Слушаю" not in text
 
 
 @pytest.mark.parametrize("trailing", ["", "/"])
