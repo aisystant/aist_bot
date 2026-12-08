@@ -2876,8 +2876,7 @@ def _notes_say(outcome) -> str:
     if spoken:
         return spoken
     if outcome.status is NoteStatus.SAVED:
-        repo_name = (outcome.repo or "").rsplit("/", 1)[-1]
-        return f"Записано в быстрые заметки, репозиторий {repo_name}." if repo_name else "Записано в быстрые заметки."
+        return "Записано."
     return {
         NoteStatus.NO_ACCESS: "Не записал: заметки доступны по подписке. Подробности в боте.",
         NoteStatus.NO_GITHUB: "Не записал: подключите гитхаб в боте.",
@@ -2898,7 +2897,7 @@ async def notes_shortcut_handler(request: web.Request) -> web.Response:
     server keeps only its fingerprint). Wrong keys are counted per client address.
     Body JSON: {"text": "<note>", "request_id": "<optional, same for a resend of one note>"}.
     Response JSON: {"ok", "say", "url"}, where "say"
-    is the phrase the shortcut speaks back (it names the notes repo). No chat
+    is the phrase the shortcut speaks back. No chat
     message is sent: proactive messages go only through the notification layer.
     The note text is never logged.
     """

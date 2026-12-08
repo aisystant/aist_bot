@@ -3,7 +3,7 @@
 POST /api/notes with the personal notes key from /siri_key saves the text like a typed ".text"
 note (marked «Siri») and returns a phrase the shortcut speaks back. Covered:
 - the endpoint: key check, wrong keys limited per client address, rate limit, empty and
-  oversized text, unlinked account, voice access, the spoken phrase (names the notes repo),
+  oversized text, unlinked account, voice access, the short spoken phrase,
   no proactive chat message, the Siri source;
 - the key: only a fingerprint is stored, one lookup checks a request, a replaced or
   switched-off key stops working, a key issued before hashing is not valid;
@@ -36,7 +36,7 @@ from oauth_server import notes_shortcut_handler
 
 TOKEN = "a" * 64
 URL = "https://github.com/owner/notes/blob/main/fleeting-notes.md"
-SAVED = NoteOutcome(NoteStatus.SAVED, url=URL, repo="owner/notes")
+SAVED = NoteOutcome(NoteStatus.SAVED, url=URL)
 
 
 @pytest.fixture(autouse=True)
@@ -103,13 +103,13 @@ async def _post(
 
 
 @pytest.mark.asyncio
-async def test_endpoint_saves_a_siri_note_and_names_the_repo():
+async def test_endpoint_saves_a_siri_note_and_answers_briefly():
     response, validate, save, bot = await _post({"text": "  идея про экзоскелет  "})
 
     assert response.status == 200
     assert _payload(response) == {
         "ok": True,
-        "say": "Записано в быстрые заметки, репозиторий notes.",
+        "say": "Записано.",
         "url": URL,
     }
     validate.assert_awaited_once_with(TOKEN)
@@ -449,7 +449,7 @@ def test_production_bot_sends_the_ready_shortcut_with_the_key():
     assert "<code>k-123</code>" in text
     assert "X-IWE-Api-Key" not in text
     assert "на iPhone и вставьте ключ.\n\nПроверьте: скажите «Привет, Siri, Лови мысль»" in text
-    assert "Siri ответит, куда записала.\n\nПотом удалите это сообщение." in text
+    assert "Siri ответит «Записано».\n\nПотом удалите это сообщение." in text
 
 
 @pytest.mark.parametrize("trailing", ["", "/"])

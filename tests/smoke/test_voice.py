@@ -150,7 +150,7 @@ def _ready_user(transcript="купить молоко", routed=True):
         patch(
             "handlers.github.process_fleeting_note",
             new_callable=AsyncMock,
-            return_value=NoteOutcome(NoteStatus.SAVED, repo="owner/notes"),
+            return_value=NoteOutcome(NoteStatus.SAVED),
         ) as note,
         patch(
             "handlers.voice._ask_as_question",

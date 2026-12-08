@@ -1,7 +1,7 @@
 """WP-384: /siri - setup of the «Лови мысль» shortcut and its personal notes key.
 
 The shortcut dictates a note on the iPhone (speech is recognised by iOS), sends the
-text to POST /api/notes with this key, and speaks back where the note went.
+text to POST /api/notes with this key, and speaks back whether the note was saved.
 The key is valid only for notes (service iwe_notes_shortcut), separate from the
 browser extension key (/iwe). The server keeps only a fingerprint of the key.
 
@@ -59,7 +59,7 @@ def key_text(token: str, endpoint: str) -> str:
         f"<code>{html.escape(token)}</code>\n\n"
         f"{how}\n\n"
         f"Проверьте: скажите «Привет, Siri, {SHORTCUT_NAME}» и продиктуйте мысль. "
-        "Siri ответит, куда записала.\n\n"
+        "Siri ответит «Записано».\n\n"
         "Потом удалите это сообщение. Ключ показан один раз, прежний больше не работает.\n\n"
         "Отключить: /siri_off"
     )
