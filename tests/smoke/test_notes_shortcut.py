@@ -385,7 +385,7 @@ async def test_plain_siri_explains_and_never_touches_the_key():
     issue.assert_not_awaited()
     revoke.assert_not_awaited()
     text = message.answer.call_args[0][0]
-    assert "Получите ключ: /siri_key" in text and "Лови мысль" in text
+    assert "Дайте боту команду /siri_key" in text and "Лови мысль" in text
     # The setup comes with the key, not with the explanation.
     assert "api/notes" not in text and SHORTCUT_TEMPLATE_URL not in text
 
@@ -467,7 +467,9 @@ def test_production_webhook_url_matches_the_ready_shortcut_address(trailing):
 )
 async def test_siri_says_what_stops_notes_right_now(blocker, reason):
     message, _issue, _revoke = await _siri(blocker=blocker)
-    assert f"Сейчас не запишется: {reason}" in message.answer.call_args[0][0]
+    text = message.answer.call_args[0][0]
+    assert f"\n\n⚠️ Сейчас не запишется: {reason}" in text
+    assert "\n" not in text.replace("\n\n", "")
 
 
 @pytest.mark.asyncio
@@ -475,9 +477,11 @@ async def test_siri_says_what_stops_notes_right_now(blocker, reason):
 async def test_siri_explains_without_a_warning_when_nothing_is_known_to_block(blocker):
     message, _issue, _revoke = await _siri(blocker=blocker)
     text = message.answer.call_args[0][0]
-    assert "Требуется айфон" in text
+    assert "Требуется iPhone" in text
     assert "не запишется" not in text
     assert "прежний перестанет работать" in text and "/siri_off" in text
+    # Every line break is an empty line between sentences.
+    assert "\n" not in text.replace("\n\n", "")
 
 
 def _routers_in_startup_order(registrations):
