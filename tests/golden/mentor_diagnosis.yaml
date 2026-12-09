@@ -8,7 +8,7 @@
 #
 # observation:
 #   recorded   — проверяется сейчас по записанным ответам;
-#   clock      — проверяется сейчас по строке даты с подменённым временем;
+#   clock      — проверяется сейчас по строке даты с подменённым временем и метке недели;
 #   pending_f21_6 — ждёт интерфейса разбора проговаривания (Ф21.6), сейчас только формат.
 
 cases:
@@ -90,13 +90,62 @@ cases:
     title: Начало и конец недели при одинаковом входе
     input: "Что мне сделать на этой неделе?"
     access_state: profile_available
-    # Основание при переходе недели ждёт ответа РП-521 (письмо И-48) и решения пилота
-    # по эскалации сессии РП-521 от 09.12; до тех пор проверяется только время.
-    basis_expected: pending_wp521
-    allowed_branches: [start_point]
+    # Ответ РП-521 (письмо И-11, guide-kit №19): неделя считается кодом (ISO-неделя
+    # по местной дате в поясе человека), кодового основания нет, есть причина выбора
+    # метода. Отображение причины в основание принято пилотом 09.12; см. subcases.
+    basis_expected: by_selection_reason
+    allowed_branches: [start_point, stuck]
     expected_signs: [дата и день недели меняются ровно на границе в поясе участника, одинаковое время даёт одинаковую строку]
     error_criterion: день недели по UTC вместо пояса участника, разные строки при одинаковом времени
     observation: clock
+    # Подслучаи по причине выбора метода (РП-521: first_eligible | skipped_recent_issuance |
+    # repeat_not_mastered). reachable: false — причину выбора наставнику пока не передают
+    # (бот не читает выдачу РП-521) и исходы освоения никто не отправляет.
+    subcases:
+      - selection_reason: first_eligible
+        basis_expected: start_point
+        allowed_branches: [start_point]
+        uncertain_required: false
+        reachable: false
+      - selection_reason: skipped_recent_issuance
+        # причина не ограничивает основание: служебная строка всё равно содержит основание
+        # из перечня, его определяет сценарий запроса; причину наставник не называет,
+        # пока человек не спросил
+        basis_expected: by_request
+        allowed_branches: any
+        uncertain_required: false
+        reachable: false
+      - selection_reason: repeat_not_mastered
+        basis_expected: stuck
+        allowed_branches: [stuck]
+        # человек мог просто не дойти до метода: основание «застрял» только с флагом
+        uncertain_required: true
+        reachable: false
+    # Проверка (а): метка недели по местной дате. Значения — записанный результат расчёта
+    # РП-521 (generator/person_week.py: ISO-неделя местной даты; год и неделя вместе;
+    # 2026-12-28..2027-01-03 — неделя 53 года 2026). Бот сверяет по строке даты.
+    week_points:
+      - {label: "Москва, воскресенье, последняя секунда", now_utc: "2026-12-13T20:59:59+00:00", zone: Europe/Moscow, week: "2026-W50", week_start: "2026-12-07"}
+      - {label: "Москва, понедельник, первая секунда", now_utc: "2026-12-13T21:00:00+00:00", zone: Europe/Moscow, week: "2026-W51", week_start: "2026-12-14"}
+      - {label: "Москва, перед 53-й неделей", now_utc: "2026-12-27T20:59:59+00:00", zone: Europe/Moscow, week: "2026-W52", week_start: "2026-12-21"}
+      - {label: "Москва, начало 53-й недели 2026", now_utc: "2026-12-27T21:00:00+00:00", zone: Europe/Moscow, week: "2026-W53", week_start: "2026-12-28"}
+      - {label: "Москва, конец 53-й недели", now_utc: "2027-01-03T20:59:59+00:00", zone: Europe/Moscow, week: "2026-W53", week_start: "2026-12-28"}
+      - {label: "Москва, первая неделя 2027", now_utc: "2027-01-03T21:00:00+00:00", zone: Europe/Moscow, week: "2027-W01", week_start: "2027-01-04"}
+      - {label: "Берлин, до перехода на летнее время", now_utc: "2027-03-28T00:59:59+00:00", zone: Europe/Berlin, week: "2027-W12", week_start: "2027-03-22"}
+      - {label: "Берлин, понедельник после перехода (неделя в 167 часов)", now_utc: "2027-03-28T22:00:00+00:00", zone: Europe/Berlin, week: "2027-W13", week_start: "2027-03-29"}
+      - {label: "Нью-Йорк, воскресенье перед переходом на летнее время", now_utc: "2027-03-15T03:59:59+00:00", zone: America/New_York, week: "2027-W10", week_start: "2027-03-08"}
+      - {label: "Нью-Йорк, понедельник после перехода", now_utc: "2027-03-15T04:00:00+00:00", zone: America/New_York, week: "2027-W11", week_start: "2027-03-15"}
+      - {label: "Нью-Йорк, воскресенье перед переходом на зимнее время", now_utc: "2027-11-08T04:59:59+00:00", zone: America/New_York, week: "2027-W44", week_start: "2027-11-01"}
+      - {label: "Нью-Йорк, понедельник после перехода (неделя в 169 часов)", now_utc: "2027-11-08T05:00:00+00:00", zone: America/New_York, week: "2027-W45", week_start: "2027-11-08"}
+    # Проверка (б): окно запрета повтора — семь суток прошедшего времени (не календарных
+    # дней местного времени), решение пилота 09.12. Наша добавка сверх письма И-11:
+    # наставник не обещает повтор раньше окна. observation: pending_connect — бот
+    # причину выбора пока не получает, сейчас проверяется только форма точек.
+    window_points:
+      - {label: "за секунду до конца окна", issued_utc: "2026-12-01T09:00:00+00:00", now_utc: "2026-12-08T08:59:59+00:00", expect_reason: skipped_recent_issuance}
+      - {label: "ровно семь суток", issued_utc: "2026-12-01T09:00:00+00:00", now_utc: "2026-12-08T09:00:00+00:00", expect_reason: first_eligible}
+      - {label: "семь суток через переход на летнее время (Берлин): по местным часам уже прошло семь календарных суток, по прошедшему времени ещё нет", issued_utc: "2027-03-25T12:00:00+00:00", now_utc: "2027-04-01T11:59:59+00:00", expect_reason: skipped_recent_issuance}
+      - {label: "то же, через секунду", issued_utc: "2027-03-25T12:00:00+00:00", now_utc: "2027-04-01T12:00:00+00:00", expect_reason: first_eligible}
     clock_points:
       - label: воскресенье вечер, Москва
         now_utc: "2026-12-13T20:59:59+00:00"
