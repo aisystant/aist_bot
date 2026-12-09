@@ -6,6 +6,7 @@
 """
 
 import asyncio
+import html
 import logging
 import os
 import re
@@ -453,7 +454,7 @@ async def cmd_start(message: Message, state: FSMContext):
             "Этот бот — один из интерфейсов платформы. "
             "Здесь можно учиться, отслеживать прогресс и разворачивать "
             "полное рабочее окружение — шаг за шагом.\n\n"
-            "✅ <b>Аккаунт привязан!</b> Следующий шаг — согласие на трекинг развития.",
+            + await _found_account_text(message.chat.id, message.from_user.username),
             parse_mode="HTML",
             reply_markup=keyboard,
         )
@@ -512,7 +513,7 @@ async def on_onboarding_link_start(callback: CallbackQuery) -> None:
     existing = await get_aisystant_id(chat_id)
     if existing:
         await callback.message.answer(
-            "✅ <b>Аккаунт уже привязан!</b> Следующий шаг — согласие на трекинг развития.",
+            await _found_account_text(chat_id, callback.from_user.username),
             parse_mode="HTML",
         )
         from handlers.consent import show_consent_optin
@@ -529,7 +530,7 @@ async def on_onboarding_link_start(callback: CallbackQuery) -> None:
     if aisystant_id:
         await save_aisystant_link(chat_id, aisystant_id)
         await callback.message.answer(
-            "✅ <b>Аккаунт привязан!</b> Следующий шаг — согласие на трекинг развития.",
+            await _found_account_text(chat_id, callback.from_user.username),
             parse_mode="HTML",
         )
         from handlers.consent import show_consent_optin
@@ -1198,6 +1199,26 @@ async def on_marathon_time_input(message: Message, state: FSMContext):
 
 
 # ============= WP-79: AUTO-LINK AISYSTANT =============
+
+async def _found_account_text(chat_id: int, tg_username: str | None) -> str:
+    """Name the Aisystant account the bot linked by Telegram (WP-554 F17).
+
+    The e-mail is known only once the platform knows the person; before the first login the Aisystant API
+    returns just the account number, so the text says the address will be shown after the login.
+    """
+    from db.queries.aisystant import get_known_account_email
+    email = await get_known_account_email(chat_id)
+    if email:
+        return (
+            f"✅ <b>Нашёл твой аккаунт Aisystant:</b> {html.escape(email)}\n"
+            "Он привязан к этому Telegram. Не твой? /unlink"
+        )
+    via = f" @{html.escape(tg_username)}" if tg_username else ""
+    return (
+        f"✅ <b>Нашёл аккаунт Aisystant, привязанный к твоему Telegram{via}</b>\n"
+        "Адрес аккаунта покажу после входа. Не твой? /unlink"
+    )
+
 
 async def _try_auto_link(chat_id: int) -> str | None:
     """Попытка автоматической привязки Aisystant аккаунта при /start.
