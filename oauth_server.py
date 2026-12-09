@@ -1818,14 +1818,18 @@ async def ory_callback_handler(request: web.Request) -> web.Response:
     # Уведомляем пользователя в Telegram
     if _bot_instance:
         try:
+            from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
             display = email or ory_id[:8]
+            # Names the linked account and continues to consent: the login screen promised both (WP-554 F17).
             await _bot_instance.send_message(
                 chat_id=telegram_user_id,
                 text=(
-                    f"Регистрация завершена!\n\n"
-                    f"Аккаунт: {display}\n"
-                    f"Теперь вам доступны расширенные функции платформы."
+                    f"✅ Готово! Привязан аккаунт Aisystant: {display}\n"
+                    f"Не твой? /unlink"
                 ),
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                    InlineKeyboardButton(text="Продолжить", callback_data="consent_retry_status"),
+                ]]),
             )
         except Exception as e:
             logger.error(f"[OryOAuth] Failed to notify user {telegram_user_id}: {e}")
