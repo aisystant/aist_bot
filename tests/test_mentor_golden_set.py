@@ -1,6 +1,7 @@
 """WP-498 Ф19 — эталонный набор Наставника и машинная проверка служебной строки."""
 
-from datetime import datetime
+import re
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -55,7 +56,7 @@ def test_golden_set_has_seven_cases_with_required_fields():
 def test_branches_and_expected_basis_come_from_the_module_list():
     for case in GOLDEN:
         assert set(case["allowed_branches"]) <= set(BASES), case["id"]
-        if case["basis_expected"] != "pending_wp521":
+        if case["basis_expected"] != "by_selection_reason":
             assert case["basis_expected"] in case["allowed_branches"], case["id"]
 
 
@@ -196,3 +197,77 @@ async def test_saved_answer_has_no_service_lines_but_caller_still_gets_them():
 
     assert save.await_args.kwargs["answer"] == "Открой /progress."
     assert "MENTOR_TRACE" in answer  # консультация снимает и проверяет строку сама
+
+
+_WEEK_CASE = _cases("clock")[0]
+_SELECTION_REASONS = {"first_eligible", "skipped_recent_issuance", "repeat_not_mastered"}
+_WINDOW = timedelta(days=7)
+
+
+def _local_week_label(date_line):
+    """ISO year-week and week start from the local date printed in the bot's date line."""
+    local_date = date.fromisoformat(re.search(r"\d{4}-\d{2}-\d{2}", date_line).group(0))
+    iso_year, iso_week, iso_weekday = local_date.isocalendar()
+    return f"{iso_year}-W{iso_week:02d}", (local_date - timedelta(days=iso_weekday - 1)).isoformat()
+
+
+@pytest.mark.parametrize("point", _WEEK_CASE["week_points"], ids=lambda p: p["label"])
+def test_week_label_from_date_line_matches_recorded_pipeline_week(point):
+    now = datetime.fromisoformat(point["now_utc"])
+    line = format_date_info(now, ZoneInfo(point["zone"]))
+    assert _local_week_label(line) == (point["week"], point["week_start"])
+
+
+def test_week_points_cover_week_53_and_both_dst_changes():
+    labels = {p["week"] for p in _WEEK_CASE["week_points"]}
+    assert {"2026-W53", "2027-W01"} <= labels
+    zones = {p["zone"] for p in _WEEK_CASE["week_points"]}
+    assert {"Europe/Moscow", "Europe/Berlin", "America/New_York"} <= zones
+    week_lengths = set()
+    for p in _WEEK_CASE["week_points"]:
+        tz = ZoneInfo(p["zone"])
+        start = datetime.fromisoformat(p["week_start"] + "T00:00:00").replace(tzinfo=tz)
+        end = (datetime.fromisoformat(p["week_start"] + "T00:00:00") + timedelta(days=7)).replace(tzinfo=tz)
+        week_lengths.add((end.astimezone(timezone.utc) - start.astimezone(timezone.utc)) / timedelta(hours=1))
+    assert {167.0, 168.0, 169.0} <= week_lengths
+
+
+def test_selection_subcases_cover_the_closed_reason_list_and_basis_codes():
+    subcases = _WEEK_CASE["subcases"]
+    assert {s["selection_reason"] for s in subcases} == _SELECTION_REASONS
+    for sub in subcases:
+        branches = sub["allowed_branches"]
+        assert branches == "any" or set(branches) <= set(BASES), sub
+        if sub["basis_expected"] != "by_request":
+            assert sub["basis_expected"] in BASES and sub["basis_expected"] in branches, sub
+    by_reason = {s["selection_reason"]: s for s in subcases}
+    assert by_reason["first_eligible"]["basis_expected"] == "start_point"
+    assert by_reason["repeat_not_mastered"]["basis_expected"] == "stuck"
+    assert by_reason["repeat_not_mastered"]["uncertain_required"] is True
+    others = [s for s in subcases if s["selection_reason"] != "repeat_not_mastered"]
+    assert not any(s["uncertain_required"] for s in others)
+    assert not any(s["reachable"] for s in subcases)
+
+
+_REPEAT_ANSWER = (
+    "Похоже, прошлый метод пока не лёг. Какой шаг сегодня получился хуже всего?\n"
+    "MENTOR_TRACE: basis=stuck; step_kind=clarify; "
+    "step=Какой шаг сегодня получился хуже всего?; uncertain={flag}"
+)
+
+
+def test_not_mastered_repeat_answer_with_flag_and_hedge_is_clean():
+    assert _violations(_REPEAT_ANSWER.format(flag=1)) == []
+
+
+def test_not_mastered_repeat_answer_with_hedge_but_no_flag_is_reported():
+    assert "hedge_without_flag" in _violations(_REPEAT_ANSWER.format(flag=0))
+
+
+@pytest.mark.parametrize("point", _WEEK_CASE["window_points"], ids=lambda p: p["label"])
+def test_window_points_sit_on_seven_elapsed_days(point):
+    issued = datetime.fromisoformat(point["issued_utc"])
+    now = datetime.fromisoformat(point["now_utc"])
+    expected = "first_eligible" if now - issued >= _WINDOW else "skipped_recent_issuance"
+    assert point["expect_reason"] == expected
+    assert abs((now - issued) - _WINDOW) <= timedelta(seconds=1)
