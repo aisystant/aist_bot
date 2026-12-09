@@ -153,6 +153,8 @@ async def save_aisystant_link(chat_id: int, aisystant_id: str):
                        SELECT account_id FROM public.ory_identity
                        WHERE (traits->>'aisystant_suser_id' = $2 OR traits->>'aisystant_id' = $2)
                          AND (telegram_id IS NULL OR telegram_id <> $1)
+                         -- WP-554 F17: the LMS link only fills an empty mapping; the login account wins.
+                         AND NOT EXISTS (SELECT 1 FROM public.ory_identity x WHERE x.telegram_id = $1)
                        ORDER BY (traits->>'aisystant_suser_id' = $2) DESC
                        LIMIT 1
                    )

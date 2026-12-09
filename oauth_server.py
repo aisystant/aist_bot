@@ -1799,6 +1799,14 @@ async def ory_callback_handler(request: web.Request) -> web.Response:
             gateway_mcp.set_tokens(telegram_user_id, access_token, refresh_token or "", expires_at, ory_id)
         logger.info(f"[OryOAuth] Linked ory_id={ory_id} for telegram_id={telegram_user_id}")
 
+    # WP-554 F17: the login account owns this Telegram on the platform, not the LMS Telegram link.
+    from db.queries.identity import claim_telegram_for_login_account
+    try:
+        if not await claim_telegram_for_login_account(telegram_user_id, ory_id):
+            logger.info("[OryOAuth] persona has no row for the login account yet; Telegram mapping unchanged")
+    except Exception as e:
+        logger.warning("[OryOAuth] Telegram mapping not moved to the login account (%s)", type(e).__name__)
+
     # WP-227 Ф6: backfill ЦД при T0→T1 OAuth (вариант B).
     # T0 пользователь впервые получает ory_id — создаём запись в digital_twins.
     # Если запись уже существует (повторный OAuth) — не перезаписываем 2_collected.
