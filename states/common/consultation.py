@@ -1121,6 +1121,7 @@ class ConsultationState(BaseState):
                                 format_concept_naming_section,
                             )
                             from engines.shared.mentor_trace import format_trace_section
+                            from engines.shared.mentor_recommendation_context import fetch_context_section
                             mentor_intent = detect_mentor_intent(question)
                             if mentor_intent == MENTOR_INTENT_CONCEPT_NAMING:
                                 # WP-498 Ф11: понятие IWE, не метод практикума —
@@ -1132,6 +1133,7 @@ class ConsultationState(BaseState):
                                 # проверки диагноза и рекомендации (снимается до показа).
                                 role_context_extra = (
                                     format_grounding_section(grounding, lang)
+                                    + await fetch_context_section(user_chat_id)
                                     + format_trace_section(lang)
                                 )
                                 mentor_trace_requested = True

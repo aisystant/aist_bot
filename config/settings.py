@@ -728,6 +728,14 @@ FIXATION_ENABLED = os.getenv("FIXATION_ENABLED", "true").lower() == "true"
 # под ответом. "false" возвращает прежний одноразовый ответ Ленты без памяти.
 FEED_QUESTIONS_VIA_CONSULTATION = os.getenv("FEED_QUESTIONS_VIA_CONSULTATION", "true").lower() == "true"
 
+# ============= НАСТАВНИК: КОНТЕКСТ ВЫБОРА МЕТОДА (WP-498 Ф19, ответ РП-521) =============
+
+# Перед ответом Наставника читать у шлюза инструмент recommendation_context (только чтение):
+# неделя человека и причина, по которой ему выбран последний метод. По умолчанию выключено:
+# включать после того, как инструмент появился на шлюзе.
+MENTOR_RECOMMENDATION_CONTEXT_ENABLED = os.getenv(
+    "MENTOR_RECOMMENDATION_CONTEXT_ENABLED", "false").lower() == "true"
+
 # ============= EXTERNAL SESSION /claude (WP-358) =============
 
 # Marathon/Assessment стейты, в которых SM ждёт ответа пилота. Если пилот

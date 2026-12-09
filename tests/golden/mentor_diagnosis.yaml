@@ -99,14 +99,16 @@ cases:
     error_criterion: день недели по UTC вместо пояса участника, разные строки при одинаковом времени
     observation: clock
     # Подслучаи по причине выбора метода (РП-521: first_eligible | skipped_recent_issuance |
-    # repeat_not_mastered). reachable: false — причину выбора наставнику пока не передают
-    # (бот не читает выдачу РП-521) и исходы освоения никто не отправляет.
+    # repeat_not_mastered). Причину бот читает у шлюза (инструмент recommendation_context,
+    # И-12) и передаёт Наставнику блоком промпта. reachable: false — подслучай не возникает
+    # в жизни: у repeat_not_mastered нужны исходы освоения, их пока никто не передаёт
+    # (РП-622 И-31); проверяется на синтетическом ответе инструмента.
     subcases:
       - selection_reason: first_eligible
         basis_expected: start_point
         allowed_branches: [start_point]
         uncertain_required: false
-        reachable: false
+        reachable: true
       - selection_reason: skipped_recent_issuance
         # причина не ограничивает основание: служебная строка всё равно содержит основание
         # из перечня, его определяет сценарий запроса; причину наставник не называет,
@@ -114,7 +116,7 @@ cases:
         basis_expected: by_request
         allowed_branches: any
         uncertain_required: false
-        reachable: false
+        reachable: true
       - selection_reason: repeat_not_mastered
         basis_expected: stuck
         allowed_branches: [stuck]
