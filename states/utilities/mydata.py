@@ -1184,6 +1184,7 @@ class MyDataState(BaseState):
         confirm_text = t('mydata.delete_confirm_phrase', lang)
 
         text = f"⚠️ *{t('mydata.delete_warning_title', lang)}*\n\n"
+        text += await self._deleted_account_line(chat_id, lang) + "\n\n"
         text += t('mydata.delete_warning_body', lang) + "\n\n"
         text += f"_{t('mydata.delete_instruction', lang)}_:\n\n"
         text += f"`{confirm_text}`"
@@ -1210,11 +1211,31 @@ class MyDataState(BaseState):
                 logger.warning(f"[MyData] delete_flow edit_text failed, falling back to send: {e}")
         await self.send(user, text, reply_markup=keyboard, parse_mode="Markdown")
 
+    async def _deleted_account_line(self, chat_id: int, lang: str) -> str:
+        """Which platform account the deletion will erase (WP-554 F17: a test deletion erased an account
+        the tester did not expect to be linked to this Telegram)."""
+        from db.connection import get_persona_pool
+        try:
+            pool = await get_persona_pool()
+            async with pool.acquire() as conn:
+                email = await conn.fetchval(
+                    "SELECT email FROM public.ory_identity WHERE telegram_id = $1", chat_id
+                )
+        except Exception as e:
+            logger.warning("[MyData] linked account lookup failed (%s)", type(e).__name__)
+            return t('mydata.delete_account_unknown', lang)
+        if not email:
+            return t('mydata.delete_no_account', lang)
+        # Markdown v1: '_' and '*' in an address would open an entity (CLAUDE.md 10.45).
+        safe = email.replace("_", "\\_").replace("*", "\\*").replace("`", "")
+        return t('mydata.delete_account', lang, email=safe)
+
     async def _show_final_delete_confirm(self, user, chat_id: int, lang: str) -> None:
         """Финальное подтверждение кнопкой после ввода фразы."""
         await self._clear_context(chat_id)
 
         text = f"⚠️ *{t('mydata.delete_final_title', lang)}*\n\n"
+        text += await self._deleted_account_line(chat_id, lang) + "\n\n"
         text += t('mydata.delete_final_body', lang)
 
         keyboard = InlineKeyboardMarkup(inline_keyboard=[

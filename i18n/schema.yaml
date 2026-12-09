@@ -4356,6 +4356,15 @@ mydata:
       • Connections (GitHub)
       • Digital Twin and all data collected for it
       • Subscription
+  delete_account:
+    ru: "Будет удалён аккаунт: *{email}*"
+    en: "Account to be deleted: *{email}*"
+  delete_no_account:
+    ru: "К этому Telegram не привязан аккаунт Aisystant: удалятся только данные бота."
+    en: "No Aisystant account is linked to this Telegram: only the bot data will be deleted."
+  delete_account_unknown:
+    ru: "Не удалось узнать, какой аккаунт привязан к этому Telegram. Если не уверены, отмените удаление."
+    en: "Could not check which account is linked to this Telegram. If unsure, cancel the deletion."
   delete_instruction:
     ru: "Для подтверждения напишите точную фразу"
     en: "To confirm, type the exact phrase"
