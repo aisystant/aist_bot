@@ -9,7 +9,6 @@ channel_post — детекция упоминаний → уведомлени�
 
 import asyncio
 import logging
-import os
 from datetime import datetime, timezone
 
 from aiogram import Router, F, Bot
@@ -33,6 +32,14 @@ from db.queries.channels import (
     find_user_by_name,
 )
 from core.mention_detector import detect_mentions, MentionMatch
+from core.channel_mention_delivery import (
+    MentionCenter,
+    MentionDeliveryError,
+    account_for_chat,
+    owner_chat_id,
+    plain_title_and_body,
+    release_key,
+)
 from i18n import t
 
 logger = logging.getLogger(__name__)
@@ -168,9 +175,9 @@ async def on_bot_added_to_channel(update):
     if not added_by:
         return
 
-    # Мониторинг только для владельца (DEVELOPER_CHAT_ID)
-    dev_chat_id_str = os.getenv("DEVELOPER_CHAT_ID")
-    if dev_chat_id_str and added_by.id != int(dev_chat_id_str):
+    # Monitoring is owner-only; no owner configured means nobody (WP-568 F30)
+    owner = owner_chat_id()
+    if owner is None or added_by.id != owner:
         return
 
     # Найти пользователя бота, который добавил
@@ -244,14 +251,15 @@ async def _auto_discover_admins(channel_id: int, channel_title: str, bot: Bot):
               AND u.tg_username != ''
         ''')
 
-    # Auto-discovery только для владельца (DEVELOPER_CHAT_ID)
-    dev_chat_id_str = os.getenv("DEVELOPER_CHAT_ID")
-    dev_chat_id = int(dev_chat_id_str) if dev_chat_id_str else None
+    # Auto-discovery is owner-only; no owner configured means nobody (WP-568 F30)
+    owner = owner_chat_id()
+    if owner is None:
+        return 0
 
     registered = 0
     for user in users:
         # Пропускать всех кроме владельца
-        if dev_chat_id and user['chat_id'] != dev_chat_id:
+        if user['chat_id'] != owner:
             continue
 
         try:
@@ -287,7 +295,9 @@ async def _process_channel_message(message: Message, bot: Bot):
     monitors = await get_monitors_for_channel(channel_id)
     if not monitors:
         # Автодискавери: первое сообщение из канала — найти админов среди пользователей бота
-        if channel_id not in _discovered_channels:
+        # Without an owner nothing is discovered; keep the channel undiscovered so
+        # setting the owner later works without a restart.
+        if channel_id not in _discovered_channels and owner_chat_id() is not None:
             _discovered_channels.add(channel_id)
             discovered = await _auto_discover_admins(
                 channel_id, message.chat.title or str(channel_id), bot
@@ -302,14 +312,16 @@ async def _process_channel_message(message: Message, bot: Bot):
     if not matches:
         return
 
-    # Уведомления только владельцу (DEVELOPER_CHAT_ID), остальным — отключены
-    dev_chat_id_str = os.getenv("DEVELOPER_CHAT_ID")
-    dev_chat_id = int(dev_chat_id_str) if dev_chat_id_str else None
+    # Notifications are owner-only; no owner configured means nobody (WP-568 F30)
+    owner = owner_chat_id()
+    if owner is None:
+        logger.info("[SC.118] CHANNEL_MENTIONS_OWNER_CHAT_ID is not set, mentions skipped")
+        return
 
     # Обработать каждое упоминание
     for match in matches:
         # Только владелец получает уведомления
-        if dev_chat_id and match.chat_id != dev_chat_id:
+        if match.chat_id != owner:
             continue
 
         # Cooldown
@@ -329,50 +341,10 @@ async def _process_channel_message(message: Message, bot: Bot):
             draft_sent=match.is_admin,
         )
 
-        await _send_simple_notification(message, bot, match)
+        await _send_simple_notification(message, match)
 
 
-async def _notify_reply_to_bot_user(message: Message, bot: Bot, reply_user_id: int):
-    """Уведомить участника бота, если на его сообщение ответили (даже без монитора)."""
-    intern = await get_intern(reply_user_id)
-    if not intern or not await is_onboarded(intern):
-        return
-
-    channel_id = message.chat.id
-
-    # Cooldown + dedup
-    if not _is_cooled_down(channel_id, reply_user_id):
-        return
-    if await is_mention_logged(channel_id, message.message_id, reply_user_id):
-        return
-
-    await log_mention(
-        channel_id=channel_id,
-        message_id=message.message_id,
-        mentioned_chat_id=reply_user_id,
-        mention_type='reply',
-        draft_sent=False,
-    )
-
-    lang = intern.get('language', 'ru')
-    channel_title = message.chat.title or str(channel_id)
-    author = _format_author(message.from_user)
-    original_text = (message.reply_to_message.text or '')[:200]
-    reply_text = (message.text or '')[:500]
-
-    text = t('channels.reply_notification', lang,
-             channel=channel_title,
-             original_text=original_text,
-             author=author,
-             reply_text=reply_text)
-
-    try:
-        await bot.send_message(reply_user_id, text, parse_mode='HTML')
-    except Exception as e:
-        logger.warning(f"[SC.118] Failed to send reply notification to {reply_user_id}: {e}")
-
-
-async def _send_simple_notification(message: Message, bot: Bot, match: MentionMatch):
+async def _send_simple_notification(message: Message, match: MentionMatch):
     """Отправить простое уведомление об упоминании."""
     lang = coerce_ui_lang(match.monitor.get('language'))  # WP-440: not via get_intern
     channel_title = message.chat.title or str(message.chat.id)
@@ -394,10 +366,27 @@ async def _send_simple_notification(message: Message, bot: Bot, match: MentionMa
                  author=author,
                  message=msg_text)
 
+    await _submit_to_center(message, match, text)
+
+
+async def _submit_to_center(message: Message, match: MentionMatch, text: str) -> None:
+    """Hand the mention to the notification center; never send it directly (WP-568 F30)."""
     try:
-        await bot.send_message(match.chat_id, text, parse_mode='HTML')
-    except Exception as e:
-        logger.warning(f"[SC.118] Failed to send mention notification to {match.chat_id}: {e}")
+        center = MentionCenter.load()
+        if center is None:
+            logger.info("[SC.118] channel mention center is off, mention not sent")
+            return
+        account_id = await account_for_chat(match.chat_id)
+        if account_id is None:
+            logger.warning("[SC.118] mention recipient has no single linked account, not sent")
+            return
+        title, body = plain_title_and_body(text)
+        key = release_key(message.chat.id, message.message_id, match.chat_id)
+        outcome = await center.submit(account_id, key, title, body)
+        if outcome != "accepted":
+            logger.info(f"[SC.118] center refused mention release: {outcome}")
+    except MentionDeliveryError as e:
+        logger.warning(f"[SC.118] mention release failed: {e}")
 
 
 

@@ -40,10 +40,13 @@
 ## 4. Mention flow (§10.30)
 
 1. `channel_post` / `message` из канала → `detect_mentions()`
-2. Если mention найден и user — админ канала → **draft через Opus + knowledge-mcp** → отправка в личку
-3. Если user — не админ, только участник → **простое уведомление**
-4. Cooldown 30 сек между уведомлениями
-5. `log_before_send` в `channel_mentions_log` + UNIQUE(channel_id, message_id, mentioned_chat_id)
+2. Обслуживается только владелец: `CHANNEL_MENTIONS_OWNER_CHAT_ID` (его Telegram как пользователя). Не задан → никому, без подстановки `DEVELOPER_CHAT_ID` (это адрес служебных тревог, с 08.12 другой человек; WP-568 Ф30).
+3. Cooldown 30 сек между уведомлениями
+4. `log_before_send` в `channel_mentions_log` + UNIQUE(channel_id, message_id, mentioned_chat_id)
+5. **Уведомление идёт только через центр уведомлений** (директива 05.12): выпуск вида `channel_mention` от отдельного отправителя-платформы (`core/channel_mention_delivery.py`), ключ `channel-mention:<канал>:<сообщение>:<получатель>`, получатель — учётная запись МИМ, привязанная к Telegram владельца. Центр доставляет обратно через бота обычным текстом. Прямой отправки нет: центр выключен, нет привязанной учётной записи или центр отказал (вид выключен, нет подписки, нет канала) → запись в журнал, сообщение не уходит.
+6. Настройки: `NC_CHANNEL_MENTION_ENABLED=true`, `NC_CENTER_BASE_URL`, `NC_CHANNEL_MENTION_KEY_ID`, `NC_CHANNEL_MENTION_SECRET`.
+
+Черновик ответа через Opus (раздел 5) в текущем коде не отправляется: шлётся только простое уведомление.
 
 ## 5. Контекст черновика (для админа)
 
