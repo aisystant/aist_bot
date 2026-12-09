@@ -4386,6 +4386,9 @@ mydata:
   delete_error:
     ru: "Не удалось удалить данные. Попробуйте позже или обратитесь в поддержку."
     en: "Could not delete data. Please try again later or contact support."
+  delete_protected:
+    ru: "Этот аккаунт защищён от удаления через бот, данные не удалены."
+    en: "This account is protected from deletion through the bot; nothing was deleted."
 
   # ── Misc ──
   why_thinking:
