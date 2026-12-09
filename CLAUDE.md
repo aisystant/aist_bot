@@ -690,6 +690,8 @@ aiogram FSM-хендлеры (`@router.message(State)`) перехватываю
 2. **Канал** — `config/channel_contexts.yaml`: описание, аудитория, тон, темы. Матчинг по `title_pattern` (regex). Fallback на `default`.
 3. **Knowledge** — расширенный поиск: до 5 результатов по 500 символов + дополнительный поиск по темам канала.
 
+**Доставка (WP-568 Ф30):** только через центр уведомлений, вид `channel_mention`, без прямой отправки; владелец — `CHANNEL_MENTIONS_OWNER_CHAT_ID` (не задан → никому). Подробно — `docs/scenarios/03-микро/scenario-03-24-channels.md` §4.
+
 **Правила:** Cooldown 30 сек. Log-before-send дедупликация. `is_onboarded()` — async, вызывать с await. При добавлении нового канала — добавить запись в `config/channel_contexts.yaml`.
 
 ### 10.31. GitHub Contents API: файлы >1 MB

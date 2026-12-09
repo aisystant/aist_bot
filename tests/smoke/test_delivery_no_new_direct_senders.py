@@ -167,8 +167,6 @@ INITIATIVE_PENDING: frozenset[tuple[str, str]] = frozenset({
     ("core/tier_detector.py", "_notify_downgrade"),
     ("core/tier_detector.py", "_notify_external_client_available"),
     ("core/unstick.py", "recover_user"),
-    ("handlers/channels.py", "_notify_reply_to_bot_user"),
-    ("handlers/channels.py", "_send_simple_notification"),
     ("handlers/channels.py", "on_bot_added_to_channel"),
     ("handlers/dev.py", "cmd_broadcast_reconnect"),
     ("handlers/external_session.py", "_heartbeat_soft_fail"),
@@ -195,7 +193,7 @@ INITIATIVE_PENDING: frozenset[tuple[str, str]] = frozenset({
 })
 
 # Ratchet: lower this number in the same commit that moves a sender to the queue.
-INITIATIVE_PENDING_CEILING = 43
+INITIATIVE_PENDING_CEILING = 41  # WP-568 F30: channel mentions moved to the center
 
 CENTER_SENDERS: frozenset[tuple[str, str]] = frozenset({
     # WP-568 Э2.3: центр принимает решение и гасит разрешение до вызова Telegram.
