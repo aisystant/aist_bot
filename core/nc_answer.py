@@ -30,7 +30,8 @@ ANSWER_CALLBACK_PREFIX = "nca:"
 _TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{22}$")
 _OPTION_ID_RE = re.compile(r"^[a-z0-9_]{1,12}$")
 _LABEL_MAX = 32
-_STATES = ("open", "answered", "expired")
+# elsewhere: the request was first delivered to another chat, so presses here cannot count.
+_STATES = ("open", "answered", "expired", "elsewhere")
 # Telegram limits callback_data to 64 bytes; prefix + token + ":" + id is at most 39.
 _CALLBACK_MAX_BYTES = 64
 
@@ -105,6 +106,8 @@ def answer_state_line(actions: dict[str, Any], lang: str) -> str | None:
         return t("notification_center.answer_already", lang, label=label_of(actions, actions["answered_option"]))
     if actions["state"] == "expired":
         return t("notification_center.answer_expired", lang)
+    if actions["state"] == "elsewhere":
+        return t("notification_center.answer_unavailable", lang)
     return None
 
 

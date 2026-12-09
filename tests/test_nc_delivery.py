@@ -487,6 +487,7 @@ async def test_consume_signs_the_place_derived_from_resolved_chat(env):
     assert sent["account_id"] == ACCOUNT
     assert sent["attempt_id"] == ATTEMPT
     assert sent["delivery_place"] == hashlib.sha256(b"notification-center:telegram:v1:42").hexdigest()
+    assert sent["supports_actions"] is True
     headers = kwargs["headers"]
     expected = nc_delivery._signature(bytes(32), headers["X-NC-Key-Id"], headers["X-NC-Timestamp"], raw)
     assert headers["X-NC-Signature"] == expected

@@ -135,8 +135,10 @@ async def _recipient_language(chat_id: int) -> str:
     """Interface language for the answer state line; Russian when unknown."""
     try:
         pool = await get_pool()
-        value = await pool.fetchval("SELECT language FROM public.users WHERE telegram_id = $1", chat_id)
-    except (asyncpg.PostgresError, OSError) as error:
+        value = await asyncio.wait_for(
+            pool.fetchval("SELECT language FROM public.users WHERE telegram_id = $1", chat_id), 2
+        )
+    except (asyncpg.PostgresError, asyncpg.InterfaceError, OSError, asyncio.TimeoutError) as error:
         logger.warning("[NC] language lookup failed: %s", type(error).__name__)
         return "ru"
     return value if isinstance(value, str) and value else "ru"
@@ -166,6 +168,8 @@ async def _consume(
         "attempt_id": attempt_id,
         "token": token,
         "delivery_place": delivery_place(chat_id),
+        # WP-568 F27: without this flag the center does not hand out answerable releases.
+        "supports_actions": True,
     }
     if recipient_timezone is not None:
         payload["recipient_timezone"] = recipient_timezone
@@ -300,9 +304,10 @@ async def nc_deliver_handler(request: web.Request) -> web.Response:
                 error_code="invalid_actions", retryable=False,
             )
         reply_markup = answer_keyboard(actions)
-        state_line = answer_state_line(actions, await _recipient_language(chat_id))
-        if state_line:
-            text += f"\n\n{state_line}"
+        if reply_markup is None:
+            state_line = answer_state_line(actions, await _recipient_language(chat_id))
+            if state_line:
+                text += f"\n\n{state_line}"
 
     try:
         options: dict = {"parse_mode": None}

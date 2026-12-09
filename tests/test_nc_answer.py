@@ -30,7 +30,7 @@ def test_open_actions_draw_one_button_per_option_with_short_callback_data():
     assert all(len(b.callback_data.encode()) <= 64 for b in buttons)
 
 
-@pytest.mark.parametrize("state, answered", [("answered", "yes"), ("expired", None)])
+@pytest.mark.parametrize("state, answered", [("answered", "yes"), ("expired", None), ("elsewhere", None)])
 def test_closed_actions_draw_no_buttons(state, answered):
     assert nc_answer.answer_keyboard(nc_answer.parse_actions(actions(state, answered))) is None
 
@@ -94,6 +94,13 @@ async def test_repeat_delivery_after_an_answer_shows_the_answer_instead_of_butto
     assert json.loads(response.body)["outcome"] == "sent"
     assert "reply_markup" not in send.await_args.kwargs
     assert send.await_args.args[1].endswith("Ответ уже записан: Не сейчас")
+
+
+async def test_release_delivered_first_elsewhere_has_no_buttons(env):
+    response, send = await deliver({**consumed(), "actions": actions("elsewhere")})
+    assert json.loads(response.body)["outcome"] == "sent"
+    assert "reply_markup" not in send.await_args.kwargs
+    assert send.await_args.args[1].endswith("Этот запрос больше нельзя подтвердить отсюда.")
 
 
 async def test_release_with_broken_actions_is_not_sent_without_buttons(env):
