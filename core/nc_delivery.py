@@ -18,6 +18,7 @@ import pytz
 from aiohttp import web
 from aiogram.types import MessageEntity
 
+from core.nc_answer import InvalidActions, answer_keyboard, answer_state_line, parse_actions
 from db.connection import get_persona_pool, get_pool
 
 logger = logging.getLogger(__name__)
@@ -39,6 +40,14 @@ _KIND_RE = re.compile(r"^[a-z][a-z0-9_]{1,62}$")
 _UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 # UTC reset, then a local quiet-hours window, including a daylight-saving transition.
 _MAX_CAP_RETRY_SECONDS = 3 * 24 * 60 * 60
+
+
+BOT_KEY_ID = "nck_botmailman000001"
+
+
+def delivery_place(chat_id: int) -> str:
+    """Hash of the chat the center sees instead of the chat id (consume and answer share it)."""
+    return hashlib.sha256(b"notification-center:telegram:v1:" + str(chat_id).encode()).hexdigest()
 
 
 def _signature(secret: bytes, key_id: str, timestamp: str, raw: bytes) -> str:
@@ -122,6 +131,17 @@ def _cap_retry_after(value: str | None) -> int | None:
     return seconds if 1 <= seconds <= _MAX_CAP_RETRY_SECONDS else None
 
 
+async def _recipient_language(chat_id: int) -> str:
+    """Interface language for the answer state line; Russian when unknown."""
+    try:
+        pool = await get_pool()
+        value = await pool.fetchval("SELECT language FROM public.users WHERE telegram_id = $1", chat_id)
+    except (asyncpg.PostgresError, OSError) as error:
+        logger.warning("[NC] language lookup failed: %s", type(error).__name__)
+        return "ru"
+    return value if isinstance(value, str) and value else "ru"
+
+
 async def _recipient_timezone(account_id: str, chat_id: int) -> str | None:
     # public.users is the bot's profile source. A relinked chat must not use
     # the previous account's timezone. Missing or invalid data has no hint.
@@ -145,12 +165,12 @@ async def _consume(
         "account_id": account_id,
         "attempt_id": attempt_id,
         "token": token,
-        "delivery_place": hashlib.sha256(b"notification-center:telegram:v1:" + str(chat_id).encode()).hexdigest(),
+        "delivery_place": delivery_place(chat_id),
     }
     if recipient_timezone is not None:
         payload["recipient_timezone"] = recipient_timezone
     raw = json.dumps(payload, separators=(",", ":")).encode()
-    key_id = "nck_botmailman000001"
+    key_id = BOT_KEY_ID
     timestamp = str(int(time.time()))
     headers = {
         "Content-Type": "application/json",
@@ -267,9 +287,27 @@ async def nc_deliver_handler(request: web.Request) -> web.Response:
     text = f"{payload['title']}\n\n{payload['body']}"
     if isinstance(payload.get("link"), str):
         text += f"\n{payload['link']}"
+    reply_markup = None
+    if "actions" in consumed:
+        # An answerable release (WP-568 F27): the sender acts only on an answer the
+        # center recorded, so a release whose buttons cannot be drawn is not sent bare.
+        try:
+            actions = parse_actions(consumed["actions"])
+        except InvalidActions as error:
+            _log_undelivered("failed", kind, f"invalid_actions_{error}")
+            return _consumed_reply(
+                attempt_id, "failed", phase="pre_send", reason="invalid_actions",
+                error_code="invalid_actions", retryable=False,
+            )
+        reply_markup = answer_keyboard(actions)
+        state_line = answer_state_line(actions, await _recipient_language(chat_id))
+        if state_line:
+            text += f"\n\n{state_line}"
 
     try:
         options: dict = {"parse_mode": None}
+        if reply_markup is not None:
+            options["reply_markup"] = reply_markup
         if consumed.get("kind") == "digest" and consumed.get("format_hint") == "bold_title":
             title_units = len(payload["title"].encode("utf-16-le")) // 2
             options["entities"] = [MessageEntity(type="bold", offset=0, length=title_units)]

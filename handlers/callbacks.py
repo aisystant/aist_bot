@@ -14,6 +14,7 @@ from aiogram.types import CallbackQuery
 from aiogram.fsm.context import FSMContext
 
 from db.queries import get_intern
+from core.nc_answer import ANSWER_CALLBACK_PREFIX
 from core.nc_preferences import MUTE_CALLBACK_PREFIX
 from engines.shared.mentor_trace import strip_service_lines
 from i18n import t
@@ -72,6 +73,52 @@ async def cb_nc_mute_kind(callback: CallbackQuery):
     else:  # applied, already off, kept in the bot, or waiting for the center
         title = t(f'notification_center.kind_title.{kind}', lang)
         await callback.message.answer(t('notification_center.mute_kind_done', lang, title=title))
+
+
+# === Ответ на запрос подтверждения из Центра уведомлений (WP-568 Ф27) ===
+
+_ANSWER_TEXT_KEYS = {
+    "recorded": "notification_center.answer_recorded",
+    "already_answered": "notification_center.answer_already",
+    "other_answer_exists": "notification_center.answer_already",
+    "expired": "notification_center.answer_expired",
+}
+
+
+@callbacks_router.callback_query(F.data.startswith(ANSWER_CALLBACK_PREFIX))
+async def cb_nc_answer(callback: CallbackQuery):
+    """Pass a press to the Notification Center; it keeps the first answer.
+
+    The identity is the person who pressed (from_user.id), not the chat: the center
+    accepts the answer only from the chat the request was delivered to, so a press
+    in any other chat is refused there.
+    """
+    from core.nc_answer import parse_callback, post_answer
+
+    intern = await get_intern(callback.from_user.id)
+    lang = ((intern or {}).get('language') or 'ru')
+    parsed = parse_callback(callback.data or "")
+    if parsed is None:
+        logger.warning("[CB] nc answer: malformed callback data")
+        await callback.answer(t('notification_center.answer_unavailable', lang), show_alert=True)
+        return
+    token, option_id = parsed
+    reply = await post_answer(token, option_id, callback.from_user.id)
+    if reply is None:
+        # Nothing was recorded: the buttons stay so the person can press again.
+        await callback.answer(t('errors.processing_error', lang), show_alert=True)
+        return
+    result = reply["result"]
+    logger.info("[CB] nc answer result=%s", result)
+    key = _ANSWER_TEXT_KEYS.get(result, "notification_center.answer_unavailable")
+    label = reply.get("label") if isinstance(reply.get("label"), str) else ""
+    text = t(key, lang, label=label)
+    await callback.answer(text)
+    try:
+        await callback.message.edit_reply_markup(reply_markup=None)
+        await callback.message.answer(text)
+    except Exception as e:
+        logger.warning("[CB] nc answer: message not updated: %s", type(e).__name__)
 
 
 # === Сервисный реестр: единая точка входа для service:* callbacks ===
