@@ -1566,10 +1566,12 @@ async def _ory_guard_response(
     )
 
 
-async def _erased_return_response(telegram_user_id: int) -> web.Response:
+async def _erased_return_response(telegram_user_id: int, email: str | None) -> web.Response:
     """WP-554 F17: the person erased their data earlier; the account is restored only by their answer."""
+    account = f"Аккаунт: {email}\n\n" if email else ""
     text = (
         "Вы раньше удалили свои данные из бота. Восстановить вашу учётную запись и начать заново?\n\n"
+        f"{account}"
         "Удалённое не вернётся: восстановится только вход и доступ по подписке."
     )
     if _bot_instance:
@@ -1744,7 +1746,7 @@ async def ory_callback_handler(request: web.Request) -> web.Response:
     if erased:
         logger.info("[OryOAuth] Erased person logged in; asking whether to return")
         remember_pending_return(telegram_user_id, ory_id, erasure_email)
-        return await _erased_return_response(telegram_user_id)
+        return await _erased_return_response(telegram_user_id, email)
 
     # Привязываем ory_id к telegram_id (T0→T1) ДО сохранения токенов: при конфликте
     # (аккаунт Ory уже у другой строки) у проигравшей строки не остаётся чужих токенов.
@@ -1816,14 +1818,18 @@ async def ory_callback_handler(request: web.Request) -> web.Response:
     # Уведомляем пользователя в Telegram
     if _bot_instance:
         try:
+            from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
             display = email or ory_id[:8]
+            # Names the linked account and continues to consent: the login screen promised both (WP-554 F17).
             await _bot_instance.send_message(
                 chat_id=telegram_user_id,
                 text=(
-                    f"Регистрация завершена!\n\n"
-                    f"Аккаунт: {display}\n"
-                    f"Теперь вам доступны расширенные функции платформы."
+                    f"✅ Готово! Привязан аккаунт Aisystant: {display}\n"
+                    f"Не твой? /unlink"
                 ),
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                    InlineKeyboardButton(text="Продолжить", callback_data="consent_retry_status"),
+                ]]),
             )
         except Exception as e:
             logger.error(f"[OryOAuth] Failed to notify user {telegram_user_id}: {e}")

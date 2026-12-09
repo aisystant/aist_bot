@@ -13,12 +13,13 @@ import asyncpg
 
 from db.connection import (
     get_health_pool,
+    get_persona_pool,
     get_journal_pool,
     get_learning_pool,
     get_pool,
     get_privacy_deletion_pool,
 )
-from config import get_logger
+from config import PROTECTED_ACCOUNT_EMAILS, get_logger
 from db.sql_helpers import delete_from as _delete_from_sql
 from db.queries.erasure import ErasureMarkUnavailable, record_erasure
 
@@ -95,6 +96,31 @@ def _main_optional_tables():
         yield 'public', table, column
     for table, column in OPTIONAL_DEVELOPMENT_TABLES:
         yield 'development', table, column
+
+
+class ProtectedAccountDeletion(RuntimeError):
+    """The chat is linked to an account listed in PROTECTED_ACCOUNT_EMAILS; nothing was deleted."""
+
+
+async def _refuse_protected_account(chat_id: int) -> None:
+    """Stop before any deletion when the linked platform account is protected (WP-554 F17).
+
+    A failed lookup also stops the deletion while a list is set: an unknown account cannot be shown
+    to be unprotected.
+    """
+    if not PROTECTED_ACCOUNT_EMAILS:
+        return
+    try:
+        pool = await get_persona_pool()
+        async with pool.acquire() as conn:
+            email = await conn.fetchval(
+                "SELECT email FROM public.ory_identity WHERE telegram_id = $1", chat_id
+            )
+    except Exception as e:
+        raise IncompleteUserDataDeletion(["account.protection_check"], {}) from e
+    if email and email.strip().lower() in PROTECTED_ACCOUNT_EMAILS:
+        logger.warning("[DELETE] refused: the linked account is protected from deletion")
+        raise ProtectedAccountDeletion("linked account is protected from deletion")
 
 
 class IncompleteUserDataDeletion(RuntimeError):
@@ -239,6 +265,8 @@ async def delete_all_user_data(chat_id: int) -> dict:
 
     Ref: DP.D.028 (User Data Tiers — протокол удаления), WP-476 (ЦД в удалении).
     """
+    await _refuse_protected_account(chat_id)
+
     # WP-554 F17: the erasure mark comes first and alone; without it the LMS loader would recreate the
     # person within a minute, so nothing is deleted when it cannot be written.
     try:

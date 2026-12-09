@@ -416,8 +416,12 @@ class MyDataState(BaseState):
             chat_id = self._get_chat_id(user)
             lang = self._get_lang(user)
             await self._clear_context(chat_id)
+            from db.queries.profile import ProtectedAccountDeletion
             try:
                 await self._execute_delete(user, chat_id, lang)
+            except ProtectedAccountDeletion:
+                await self.send(user, t('mydata.delete_protected', lang), parse_mode="Markdown")
+                return None
             except Exception:
                 logger.exception("MyData final delete failed")
                 await self.send(

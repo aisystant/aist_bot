@@ -6,6 +6,7 @@
 """
 
 import asyncio
+import html
 import logging
 import os
 import re
@@ -452,8 +453,8 @@ async def cmd_start(message: Message, state: FSMContext):
             "Добро пожаловать в Мастерскую инженеров-менеджеров. "
             "Этот бот — один из интерфейсов платформы. "
             "Здесь можно учиться, отслеживать прогресс и разворачивать "
-            "полное рабочее окружение — шаг за шагом.\n\n"
-            "✅ <b>Аккаунт привязан!</b> Следующий шаг — согласие на трекинг развития.",
+            "полное рабочее окружение — шаг за шагом."
+            + await _linked_account_suffix(message.chat.id),
             parse_mode="HTML",
             reply_markup=keyboard,
         )
@@ -511,10 +512,7 @@ async def on_onboarding_link_start(callback: CallbackQuery) -> None:
     # Уже привязан (пользователь нажал повторно)?
     existing = await get_aisystant_id(chat_id)
     if existing:
-        await callback.message.answer(
-            "✅ <b>Аккаунт уже привязан!</b> Следующий шаг — согласие на трекинг развития.",
-            parse_mode="HTML",
-        )
+        await _answer_linked_account(callback.message, chat_id)
         from handlers.consent import show_consent_optin
         await show_consent_optin(callback.message)
         return
@@ -528,10 +526,7 @@ async def on_onboarding_link_start(callback: CallbackQuery) -> None:
 
     if aisystant_id:
         await save_aisystant_link(chat_id, aisystant_id)
-        await callback.message.answer(
-            "✅ <b>Аккаунт привязан!</b> Следующий шаг — согласие на трекинг развития.",
-            parse_mode="HTML",
-        )
+        await _answer_linked_account(callback.message, chat_id)
         from handlers.consent import show_consent_optin
         await show_consent_optin(callback.message)
         return
@@ -1198,6 +1193,30 @@ async def on_marathon_time_input(message: Message, state: FSMContext):
 
 
 # ============= WP-79: AUTO-LINK AISYSTANT =============
+
+async def _linked_account_text(chat_id: int) -> str | None:
+    """Which Aisystant account is linked, by e-mail; None while the bot cannot name it (WP-554 F17).
+
+    Before the first login the Aisystant API returns only the account number, so the bot says nothing about
+    a found account (pilot, 09.12): the consent screen asks for the login, and the post-login message names it.
+    """
+    from db.queries.aisystant import get_known_account_email
+    email = await get_known_account_email(chat_id)
+    if not email:
+        return None
+    return f"✅ <b>Привязан аккаунт Aisystant:</b> {html.escape(email)}\nНе твой? /unlink"
+
+
+async def _linked_account_suffix(chat_id: int) -> str:
+    text = await _linked_account_text(chat_id)
+    return f"\n\n{text}" if text else ""
+
+
+async def _answer_linked_account(message: Message, chat_id: int) -> None:
+    text = await _linked_account_text(chat_id)
+    if text:
+        await message.answer(text, parse_mode="HTML")
+
 
 async def _try_auto_link(chat_id: int) -> str | None:
     """Попытка автоматической привязки Aisystant аккаунта при /start.
