@@ -1730,8 +1730,11 @@ async def ory_callback_handler(request: web.Request) -> web.Response:
     # WP-554 F17: a person who erased their data is not linked again until they explicitly choose to
     # return (pilot decision 3A); the login alone does not lift the mark.
     from db.queries.erasure import ErasureMarkUnavailable, is_erased, remember_pending_return
+    # Without the link guard the userinfo e-mail is unverified: match and lift by the account only, so a
+    # login with someone else's address can neither find nor lift their mark.
+    erasure_email = email if ORY_LINK_GUARD_ENABLED else None
     try:
-        erased = await is_erased(email, ory_id)
+        erased = await is_erased(erasure_email, ory_id)
     except ErasureMarkUnavailable:
         logger.warning("[OryOAuth] Erasure check unavailable; link and tokens not saved")
         return await _ory_guard_response(
@@ -1740,7 +1743,7 @@ async def ory_callback_handler(request: web.Request) -> web.Response:
         )
     if erased:
         logger.info("[OryOAuth] Erased person logged in; asking whether to return")
-        remember_pending_return(telegram_user_id, ory_id, email)
+        remember_pending_return(telegram_user_id, ory_id, erasure_email)
         return await _erased_return_response(telegram_user_id)
 
     # Привязываем ory_id к telegram_id (T0→T1) ДО сохранения токенов: при конфликте

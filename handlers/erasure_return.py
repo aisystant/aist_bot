@@ -27,6 +27,7 @@ logger = logging.getLogger(__name__)
 
 erasure_return_router = Router(name="erasure_return")
 
+RESTORED_NO_LINK_TEXT = "Готово, учётная запись восстановлена. Войдите ещё раз через «Настройки»."
 EXPIRED_TEXT = "Время ответа вышло. Чтобы вернуться, войдите ещё раз через «Настройки»."
 
 
@@ -46,15 +47,20 @@ async def cb_erasure_return_yes(callback: CallbackQuery):
         remember_pending_return(chat_id, pending.account_id, pending.email)
         await callback.answer("Не получилось. Попробуйте ещё раз через минуту.", show_alert=True)
         return
-    await callback.message.edit_reply_markup(reply_markup=None)
+    await callback.answer()
     from clients.ory_oauth import ory_oauth
 
-    auth_url, _ = await ory_oauth.get_authorization_url(chat_id)
-    await callback.message.answer(
-        "Готово, учётная запись восстановлена. Войдите ещё раз, чтобы привязать её к боту.",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Войти", url=auth_url)]]),
-    )
-    await callback.answer()
+    # The marks are already lifted: a failure below only loses the link; «Настройки» still offers the login.
+    try:
+        await callback.message.edit_reply_markup(reply_markup=None)
+        auth_url, _ = await ory_oauth.get_authorization_url(chat_id)
+        await callback.message.answer(
+            "Готово, учётная запись восстановлена. Войдите ещё раз, чтобы привязать её к боту.",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Войти", url=auth_url)]]),
+        )
+    except Exception as exc:
+        logger.warning("[ErasureReturn] login link not sent after the lift: %s", type(exc).__name__)
+        await callback.message.answer(RESTORED_NO_LINK_TEXT)
 
 
 @erasure_return_router.callback_query(F.data == ERASED_RETURN_NO)

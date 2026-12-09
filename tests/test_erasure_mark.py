@@ -232,3 +232,20 @@ async def test_no_keeps_the_marks(monkeypatch):
     await erasure_return.cb_erasure_return_no(callback)
     assert erasure.take_pending_return(12) is None
     assert "остаются удалёнными" in callback.message.sent[-1][0]
+
+
+async def test_lifted_person_is_told_even_if_the_login_link_fails(monkeypatch):
+    async def lift(email, account_id):
+        return None
+
+    async def broken_auth_url(chat_id):
+        raise RuntimeError("ory down")
+
+    import clients.ory_oauth as ory_module
+
+    monkeypatch.setattr(erasure_return, "lift_erasure", lift)
+    monkeypatch.setattr(ory_module.ory_oauth, "get_authorization_url", broken_auth_url)
+    erasure.remember_pending_return(13, ACCOUNT, None)
+    callback = FakeCallback(13)
+    await erasure_return.cb_erasure_return_yes(callback)
+    assert callback.message.sent[-1] == (erasure_return.RESTORED_NO_LINK_TEXT, None)
