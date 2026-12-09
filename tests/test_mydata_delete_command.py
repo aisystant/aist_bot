@@ -69,6 +69,57 @@ def test_start_delete_flow_does_not_skip_to_final_execution():
     assert "_execute_delete" not in source
 
 
+def _run_route(monkeypatch, intern, onboarded, context):
+    """Drive _route_to_mydata with a fake dispatcher; return (routed, answers)."""
+    import handlers
+    from handlers import commands
+
+    routed, answers = [], []
+
+    class FakeDispatcher:
+        is_sm_active = True
+
+        def route_command(self, name, intern_arg, ctx=None):
+            routed.append((name, ctx))
+            return None
+
+    async def fake_safe_route(_message, _state, _intern, _coro):
+        return None
+
+    class FakeMessage:
+        class chat:
+            id = 777
+
+        async def answer(self, text, **_kw):
+            answers.append(text)
+
+    monkeypatch.setattr(handlers, "get_dispatcher", lambda: FakeDispatcher())
+    monkeypatch.setattr(commands, "get_intern", AsyncMock(return_value=intern))
+    monkeypatch.setattr(commands, "is_onboarded", AsyncMock(return_value=onboarded))
+    monkeypatch.setattr(commands, "_safe_route", fake_safe_route)
+    asyncio.run(commands._route_to_mydata(FakeMessage(), None, context))
+    return routed, answers
+
+
+def test_delete_is_open_before_onboarding_is_finished(monkeypatch):
+    """A known person stuck mid-onboarding must reach the delete flow, not 'first /start'."""
+    routed, answers = _run_route(monkeypatch, {"chat_id": 777, "language": "ru"}, False, {"action": "delete"})
+    assert routed == [("mydata", {"action": "delete"})]
+    assert answers == []
+
+
+def test_mydata_hub_still_requires_onboarding(monkeypatch):
+    routed, answers = _run_route(monkeypatch, {"chat_id": 777, "language": "ru"}, False, None)
+    assert routed == []
+    assert len(answers) == 1
+
+
+def test_delete_for_unknown_chat_asks_for_start(monkeypatch):
+    routed, answers = _run_route(monkeypatch, None, False, {"action": "delete"})
+    assert routed == []
+    assert len(answers) == 1
+
+
 def test_execute_delete_does_not_send_success_after_incomplete_cleanup(monkeypatch):
     """The visible success message is unreachable when a required leg failed."""
     async def incomplete_delete(_chat_id):

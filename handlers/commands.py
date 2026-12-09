@@ -256,7 +256,10 @@ async def _route_to_mydata(message: Message, state: FSMContext, context: dict = 
     dispatcher = get_dispatcher()
 
     intern = await get_intern(message.chat.id)
-    if not await is_onboarded(intern):
+    # Deletion is open to anyone the bot knows, onboarded or not: a person who stopped mid-onboarding
+    # still has data (profile, consents, Ory link) and /privacy promises this command (WP-554 F17).
+    wants_delete = bool(context) and context.get('action') == 'delete'
+    if not intern or not (wants_delete or await is_onboarded(intern)):
         lang = intern.get('language', 'ru') if intern else 'ru'
         await message.answer(t('profile.first_start', lang))
         return
