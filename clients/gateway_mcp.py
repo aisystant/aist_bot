@@ -55,6 +55,16 @@ _last_call_error: contextvars.ContextVar[str] = contextvars.ContextVar(
 )
 
 
+def _forget_read_pass(telegram_user_id: int) -> None:
+    """Drop the agent read pass cached for this chat (sign-out or a new login). Never raises."""
+    try:
+        from engines.shared import interlocutor_client
+
+        interlocutor_client.forget_pass(telegram_user_id)
+    except Exception as exc:  # the cache is an optimisation; sign-in/out must not fail because of it
+        logger.debug("Gateway: read pass cache not cleared: %s", type(exc).__name__)
+
+
 # Пропуск, который проживёт меньше, обновляется перед отправкой внешнему агенту (РП-262 Ф4)
 ACCESS_TOKEN_MIN_LIFETIME_S = 60
 
@@ -358,6 +368,7 @@ class GatewayMCPClient:
                    refresh_token: str, expires_at: datetime,
                    ory_id: Optional[str] = None):
         """Установить tokens в memory (вызывается из OAuth callback)."""
+        _forget_read_pass(telegram_user_id)
         self._tokens[telegram_user_id] = {
             "access_token": access_token,
             "refresh_token": refresh_token,
@@ -1525,6 +1536,7 @@ class GatewayMCPClient:
 
     def disconnect(self, telegram_user_id: int):
         """Отключает пользователя — удаляет Ory tokens из памяти и БД."""
+        _forget_read_pass(telegram_user_id)
         if telegram_user_id in self._tokens:
             del self._tokens[telegram_user_id]
             logger.info(f"Gateway: disconnected user {telegram_user_id}")

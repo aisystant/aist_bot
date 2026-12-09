@@ -24,6 +24,7 @@
 """
 
 import asyncio
+import hashlib
 import logging
 import os
 import time
@@ -59,6 +60,9 @@ PASS_WINDOW_PERMISSION_PATH = "/passes/window-permission"
 PASS_AGENT_ID = "iwe-interlocutor"
 WINDOW_KEY_HEADER = "X-Window-Key"
 PASS_REFRESH_MARGIN_S = 60.0
+PASS_MAX_LIFETIME_S = 900.0
+PASS_CACHE_MAX = 5000
+CONFIRM_PATH_PREFIX = "/confirm/"  # DRAFT, like the other paths: final format with WP-560 P3
 GATEWAY_TIMEOUT_S = 10.0
 
 
@@ -154,6 +158,11 @@ def _gateway_origin() -> str:
     return f"{parts.scheme}://{parts.netloc}"
 
 
+def _gateway_origin_is_safe() -> bool:
+    """The person's login goes to the pass endpoints only over https."""
+    return urlsplit(_gateway_origin()).scheme == "https"
+
+
 async def _gateway_post(url: str, token: str, window_key: str, payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """POST to the gateway pass endpoints with the person's login and the window key (never logged)."""
     timeout = aiohttp.ClientTimeout(total=GATEWAY_TIMEOUT_S)
@@ -167,16 +176,34 @@ async def _gateway_post(url: str, token: str, window_key: str, payload: Dict[str
             return data if isinstance(data, dict) else None
 
 
-# chat_id -> (read pass, expires_at unix seconds); process memory only
-_pass_cache: Dict[int, Tuple[str, float]] = {}
+# chat_id -> (read pass, expires_at unix seconds, sha256 of the person's login); process memory only
+_pass_cache: Dict[int, Tuple[str, float, str]] = {}
 _window_key_error_logged = False
+_origin_error_logged = False
+
+
+def forget_pass(chat_id: int) -> None:
+    """Drop the cached read pass of a chat (the person signed out or the login changed)."""
+    _pass_cache.pop(chat_id, None)
+
+
+def _fingerprint(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def _store_pass(chat_id: int, value: str, expires_at: float, fingerprint: str) -> None:
+    capped = min(expires_at, time.time() + PASS_MAX_LIFETIME_S)
+    _pass_cache.pop(chat_id, None)
+    while len(_pass_cache) >= PASS_CACHE_MAX:
+        _pass_cache.pop(next(iter(_pass_cache)))  # oldest insertion
+    _pass_cache[chat_id] = (value, capped, fingerprint)
 
 
 def _window_key() -> str:
     return os.getenv("BOT_WINDOW_KEY", "").strip()
 
 
-def _pass_fresh(entry: Optional[Tuple[str, float]]) -> bool:
+def _pass_fresh(entry: Optional[Tuple[str, float, str]]) -> bool:
     return bool(entry) and entry[1] - PASS_REFRESH_MARGIN_S > time.time()
 
 
@@ -209,6 +236,16 @@ def _window_key_or_misconfig() -> Optional[str]:
     return key or None
 
 
+def _origin_ok_or_misconfig() -> bool:
+    global _origin_error_logged
+    if _gateway_origin_is_safe():
+        return True
+    if not _origin_error_logged:
+        _origin_error_logged = True
+        logger.error("[Interlocutor] gateway origin is not https while a pass switch is on: turns are refused")
+    return False
+
+
 async def credential_for(chat_id: int) -> Tuple[Optional[str], Optional[str]]:
     """What the bot sends the agent for this chat: (credential, None) or (None, failure kind).
 
@@ -218,15 +255,18 @@ async def credential_for(chat_id: int) -> Tuple[Optional[str], Optional[str]]:
     if not read_pass_enabled():
         return await _person_token(chat_id)
     window_key = _window_key_or_misconfig()
-    if window_key is None:
+    if window_key is None or not _origin_ok_or_misconfig():
         return None, KIND_RETRIABLE
-    cached = _pass_cache.get(chat_id)
-    if cached and _pass_fresh(cached):
-        return cached[0], None
-    _pass_cache.pop(chat_id, None)
     token, failure = await _person_token(chat_id)
     if token is None:
+        if failure == KIND_NO_PASS:
+            forget_pass(chat_id)  # signed out: the cached pass must not outlive the login
         return None, failure
+    fingerprint = _fingerprint(token)
+    cached = _pass_cache.get(chat_id)
+    if cached and cached[2] == fingerprint and _pass_fresh(cached):
+        return cached[0], None
+    forget_pass(chat_id)
     url = _gateway_origin() + PASS_READ_PATH
     try:
         data = await _gateway_post(url, token, window_key, {"agent_id": PASS_AGENT_ID})
@@ -238,7 +278,7 @@ async def credential_for(chat_id: int) -> Tuple[Optional[str], Optional[str]]:
     if not isinstance(value, str) or not value or isinstance(expires_at, bool) or not isinstance(expires_at, (int, float)):
         logger.warning("[Interlocutor] read pass: malformed body")
         return None, KIND_ERROR
-    _pass_cache[chat_id] = (value, float(expires_at))
+    _store_pass(chat_id, value, float(expires_at), fingerprint)
     return value, None
 
 
@@ -247,7 +287,7 @@ async def window_permission_for(chat_id: int) -> Optional[str]:
     if not secretary_pass_enabled():
         return None
     window_key = _window_key_or_misconfig()
-    if window_key is None:
+    if window_key is None or not _origin_ok_or_misconfig():
         return None
     token, _ = await _person_token(chat_id)
     if token is None:
@@ -256,7 +296,7 @@ async def window_permission_for(chat_id: int) -> Optional[str]:
     try:
         data = await _gateway_post(url, token, window_key, {"agent_id": PASS_AGENT_ID})
     except (aiohttp.ClientError, TimeoutError, ValueError, HttpStatusError) as exc:
-        logger.warning("[Interlocutor] window permission failed: %s", type(exc).__name__)
+        logger.debug("[Interlocutor] window permission failed: %s", type(exc).__name__)
         return None
     value = data.get("permission") if data else None
     return value if isinstance(value, str) and value else None
@@ -267,12 +307,13 @@ class TurnResult:
     kind: str
     data: Optional[Dict[str, Any]] = None
     ms: int = 0
+    used_cached_pass: bool = False
 
 
 def _classify(data: Optional[Dict[str, Any]]) -> str:
     outcome = data.get("outcome") if data else None
     has_text = bool(data) and isinstance(data.get("text"), str) and bool(data["text"].strip())
-    if outcome == "need_confirmation" and has_text:
+    if outcome == "need_confirmation" and has_text and read_pass_enabled():
         return KIND_NEED_CONFIRMATION
     if has_text and data.get("fallback_allowed") is False:
         return KIND_AGENT_MESSAGE
@@ -306,9 +347,6 @@ async def turn(
     url = os.getenv("INTERLOCUTOR_URL", "").strip()
     if not url:
         return TurnResult(KIND_DISABLED)
-    token, failure = await credential_for(chat_id)
-    if token is None:
-        return TurnResult(failure or KIND_ERROR)
     payload: Dict[str, Any] = {
         "text": question[:MAX_TEXT_CHARS],
         "turn_id": turn_id,
@@ -317,6 +355,21 @@ async def turn(
     }
     if send_history:
         payload["history"] = build_history(history_pairs)
+    result = await _turn_once(chat_id, url, payload)
+    if result.kind == KIND_NO_PASS and result.used_cached_pass:
+        # The cached pass was refused: drop it and try once with a fresh one.
+        forget_pass(chat_id)
+        result = await _turn_once(chat_id, url, payload)
+    return result
+
+
+async def _turn_once(chat_id: int, url: str, base_payload: Dict[str, Any]) -> TurnResult:
+    cached_before = read_pass_enabled() and chat_id in _pass_cache
+    token, failure = await credential_for(chat_id)
+    if token is None:
+        return TurnResult(failure or KIND_ERROR)
+    used_cached = cached_before and chat_id in _pass_cache and _pass_cache[chat_id][0] == token
+    payload = dict(base_payload)
     permission = await window_permission_for(chat_id)
     if permission:
         payload["window_permission"] = permission
@@ -325,10 +378,12 @@ async def turn(
         data = await _post_json(url, token, payload, BUDGET_S + 5)
     except (aiohttp.ClientError, TimeoutError, ValueError, HttpStatusError) as exc:
         logger.warning("[Interlocutor] call failed: %s", type(exc).__name__)
-        return TurnResult(_classify_exception(exc), None, int((time.monotonic() - started) * 1000))
+        return TurnResult(
+            _classify_exception(exc), None, int((time.monotonic() - started) * 1000), used_cached
+        )
     elapsed_ms = int((time.monotonic() - started) * 1000)
     logger.info("[Interlocutor] outcome=%s in %dms", data.get("outcome") if data else None, elapsed_ms)
-    return TurnResult(_classify(data), data, elapsed_ms)
+    return TurnResult(_classify(data), data, elapsed_ms, used_cached)
 
 
 async def ask(
@@ -370,12 +425,24 @@ async def forget(chat_id: int) -> str:
     return "forgotten" if data and data.get("outcome") == "forgotten" else "refused"
 
 
-def confirmation_text(data: Dict[str, Any]) -> str:
-    """Text of a need_confirmation outcome as the window shows it: the gateway text, then the url on its own line."""
-    text = (data.get("text") or "").strip()
+def _confirmation_url(data: Dict[str, Any]) -> Optional[str]:
+    """The confirmation url only if it points into the gateway's own confirmation path (no foreign links)."""
     confirmation = data.get("confirmation")
     url = confirmation.get("url") if isinstance(confirmation, dict) else None
-    return f"{text}\n{url}" if isinstance(url, str) and url.strip() else text
+    if not isinstance(url, str):
+        return None
+    url = url.strip()
+    return url if url.startswith(_gateway_origin() + CONFIRM_PATH_PREFIX) and not any(c.isspace() for c in url) else None
+
+
+def confirmation_text(data: Dict[str, Any]) -> str:
+    """PLAIN text of a need_confirmation outcome: the gateway text, then the checked url on its own line.
+
+    Send it with no parse mode and no markdown conversion: `[x](https://evil)` and `_` stay literal.
+    """
+    text = (data.get("text") or "").strip()
+    url = _confirmation_url(data)
+    return f"{text}\n{url}" if url else text
 
 
 def source_labels(sources: Any, limit: int = 2) -> List[str]:

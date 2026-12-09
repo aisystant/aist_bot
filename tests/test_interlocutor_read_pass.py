@@ -116,7 +116,7 @@ async def test_pass_is_cached_per_chat_and_refreshed_near_expiry(pass_on):
     await _turn(agent)
     assert len(agent.gateway_calls) == 1  # second turn reused the pass
     # 30 s left is inside the 60 s margin: a new pass is requested
-    ic._pass_cache[CHAT] = (PASS, time.time() + 30)
+    ic._pass_cache[CHAT] = (PASS, time.time() + 30, ic._fingerprint(TOKEN))
     await _turn(agent)
     assert len(agent.gateway_calls) == 2
     # another chat does not share the pass
@@ -217,23 +217,133 @@ async def test_turn_goes_on_without_permission_when_it_cannot_be_obtained(pass_o
     assert "window_permission" not in agent.agent_calls[0][2]
 
 
-async def test_need_confirmation_is_classified_and_not_replaced():
+async def test_need_confirmation_is_classified_and_not_replaced(pass_on):
     reply = {
         "outcome": "need_confirmation",
         "text": "Подтвердите запись",
-        "confirmation": {"id": "c1", "expires_at": 1, "url": "https://x.test/c1"},
+        "confirmation": {"id": "c1", "expires_at": 1, "url": "https://mcp.aisystant.com/confirm/c1"},
     }
     agent = Agent(reply=reply)
     result = await _turn(agent)
     assert result.kind == ic.KIND_NEED_CONFIRMATION
     assert result.data == reply
-    assert ic.confirmation_text(reply) == "Подтвердите запись\nhttps://x.test/c1"
+    assert ic.confirmation_text(reply) == "Подтвердите запись\nhttps://mcp.aisystant.com/confirm/c1"
     assert ic.confirmation_text({"text": "t", "confirmation": {"id": "c", "url": None}}) == "t"
     p1, p2 = agent.patches()
     with _gateway(), p1, p2:
         assert await ic.ask(CHAT, "q", None, "ru") == reply  # old path does not fall back either
 
 
-async def test_need_confirmation_without_text_is_an_error():
+async def test_need_confirmation_without_text_is_an_error(pass_on):
     agent = Agent(reply={"outcome": "need_confirmation", "text": " "})
     assert (await _turn(agent)).kind == ic.KIND_ERROR
+
+
+# ---- review fixes
+
+
+async def test_need_confirmation_is_an_error_when_the_read_pass_switch_is_off():
+    reply = {"outcome": "need_confirmation", "text": "Подтвердите"}
+    assert (await _turn(Agent(reply=reply))).kind == ic.KIND_ERROR
+
+
+async def test_logout_clears_the_cached_pass(pass_on):
+    agent = Agent()
+    await _turn(agent)
+    agent.agent_calls.clear()
+    result = await _turn(agent, gateway_token=None)  # signed out
+    assert result.kind == ic.KIND_NO_PASS
+    assert agent.agent_calls == []
+    assert CHAT not in ic._pass_cache
+
+
+async def test_forget_pass_drops_the_cache_entry(pass_on):
+    await _turn(Agent())
+    assert CHAT in ic._pass_cache
+    ic.forget_pass(CHAT)
+    assert CHAT not in ic._pass_cache
+
+
+async def test_account_switch_fetches_a_new_pass(pass_on):
+    agent = Agent()
+    await _turn(agent)
+    await _turn(agent, gateway_token="another-account-login")
+    assert len(agent.gateway_calls) == 2
+    assert agent.gateway_calls[1][1] == "another-account-login"
+
+
+async def test_refused_cached_pass_is_refreshed_once(pass_on):
+    replies = [{"outcome": "need_login", "text": "войдите"}, {"outcome": "answer", "text": "ok"}]
+    agent = Agent()
+
+    async def post_json(url, token, payload, timeout_s):
+        agent.agent_calls.append((url, token, payload))
+        return replies.pop(0)
+
+    ic._pass_cache[CHAT] = ("stale-pass", time.time() + 600, ic._fingerprint(TOKEN))
+    with _gateway(), patch.object(ic, "_post_json", post_json), patch.object(ic, "_gateway_post", agent.gateway_post):
+        result = await ic.turn(CHAT, "q", None, "ru", "t1", send_history=False)
+    assert result.kind == ic.KIND_ANSWER
+    assert [c[1] for c in agent.agent_calls] == ["stale-pass", PASS]
+    assert len(agent.gateway_calls) == 1
+
+
+async def test_fresh_pass_refused_is_not_retried(pass_on):
+    agent = Agent(reply={"outcome": "need_login", "text": "войдите"})
+    result = await _turn(agent)
+    assert result.kind == ic.KIND_NO_PASS
+    assert len(agent.agent_calls) == 1
+
+
+async def test_cached_pass_lifetime_is_capped_and_cache_is_bounded(pass_on, monkeypatch):
+    agent = Agent(expires_in=10 * 3600)
+    await _turn(agent)
+    assert ic._pass_cache[CHAT][1] <= time.time() + ic.PASS_MAX_LIFETIME_S + 1
+    monkeypatch.setattr(ic, "PASS_CACHE_MAX", 3)
+    for chat in range(1, 6):
+        ic._store_pass(chat, "p", time.time() + 100, "fp")
+    assert len(ic._pass_cache) == 3
+    assert 5 in ic._pass_cache and 1 not in ic._pass_cache
+
+
+async def test_non_https_gateway_origin_is_refused_and_token_not_sent(pass_on, monkeypatch):
+    monkeypatch.setattr(ic, "_gateway_origin", lambda: "http://mcp.test")
+    agent = Agent()
+    result = await _turn(agent)
+    assert result.kind == ic.KIND_RETRIABLE
+    assert agent.gateway_calls == [] and agent.agent_calls == []
+
+
+def test_confirmation_url_outside_the_gateway_path_is_dropped():
+    for url in ("https://evil.test/confirm/1", "https://mcp.aisystant.com/other/1",
+                "https://mcp.aisystant.com.evil.test/confirm/1", "javascript:alert(1)"):
+        data = {"text": "t", "confirmation": {"id": "c", "url": url}}
+        assert ic.confirmation_text(data) == "t"
+
+
+def test_confirmation_text_is_returned_literally():
+    data = {
+        "text": "Сохранить [x](https://evil.test) в note_my_id <b>",
+        "confirmation": {"id": "c", "url": "https://mcp.aisystant.com/confirm/a_b_c"},
+    }
+    assert ic.confirmation_text(data) == (
+        "Сохранить [x](https://evil.test) в note_my_id <b>\nhttps://mcp.aisystant.com/confirm/a_b_c"
+    )
+
+
+async def test_consultation_sends_confirmation_as_plain_text(pass_on):
+    from states.common.consultation import ConsultationState
+
+    state = ConsultationState(bot=MagicMock(), db=MagicMock(), llm=MagicMock(), i18n=MagicMock())
+    state.send = AsyncMock()
+    state._keep_typing = MagicMock(return_value=MagicMock(cancel=MagicMock()))
+    reply = {"outcome": "need_confirmation", "text": "Сохранить [x](https://evil.test) a_b"}
+    agent = Agent(reply=reply)
+    p1, p2 = agent.patches()
+    with _gateway(), p1, p2, patch("db.queries.interlocutor_stats.bump", AsyncMock()):
+        assert await state._answer_in_thread_mode(
+            MagicMock(), CHAT, "q", {}, "ru", turn_ref="m1", notes=None
+        ) is True
+    sent = state.send.await_args_list[-1]
+    assert sent.args[1] == "Сохранить [x](https://evil.test) a_b"
+    assert "parse_mode" not in sent.kwargs and "reply_markup" not in sent.kwargs
