@@ -14,7 +14,9 @@
 import asyncio
 import hashlib
 import json
+from datetime import datetime, timezone
 from typing import Optional, List, Tuple, Dict, Callable, Awaitable
+from zoneinfo import ZoneInfo
 
 from config import get_logger, ONTOLOGY_RULES
 from core.intent import get_question_keywords
@@ -38,8 +40,25 @@ from .context import (
     DynamicContext,
 )
 from .wp_query_detector import format_wp_rows
+from .mentor_trace import strip_service_lines
 
 logger = get_logger(__name__)
+
+
+_MOSCOW = ZoneInfo("Europe/Moscow")
+_WEEKDAYS_RU = ('Понедельник', 'Вторник', 'Среда', 'Четверг', 'Пятница', 'Суббота', 'Воскресенье')
+
+
+def format_date_info(now_utc: datetime, zone: ZoneInfo = _MOSCOW) -> str:
+    """Строка «сегодняшняя дата» для контекста модели.
+
+    Время передаётся явно (WP-498 Ф19: эталоны подменяют часы, а не ждут реального
+    времени). Пояс по умолчанию — Москва, как было до Ф19; пояс участника живёт
+    в профиле платформы, и подстановка его в консультацию — отдельный шаг.
+    """
+    local = now_utc.astimezone(zone)
+    label = "МСК" if zone.key == "Europe/Moscow" else zone.key
+    return f"\nСегодняшняя дата ({label}): {local.strftime('%Y-%m-%d')} ({_WEEKDAYS_RU[local.weekday()]})"
 
 
 def _hash_chat_id(chat_id) -> str:
@@ -280,7 +299,7 @@ async def handle_question(
                 mode=mode,
                 context_topic=context_topic or '',
                 question=question,
-                answer=answer,
+                answer=strip_service_lines(answer),  # WP-498 Ф19: без служебных строк Наставника
                 mcp_sources=sources
             )
             # ЦД: событие ai_chat (WP-85, WP-151 Ф3: расширенный payload)
@@ -692,11 +711,9 @@ async def handle_question_with_tools(
         'fr': "RAPPEL: Toute la réponse doit être en FRANÇAIS!"
     }.get(lang, "REMINDER: The entire answer must be in ENGLISH!")
 
-    # Текущая дата в Москве — Claude иначе угадывает её по WeekPlan-фразам и
+    # Текущая дата — Claude иначе угадывает её по WeekPlan-фразам и
     # ошибается на 1-2 дня (тестирование WP-209 Ф3, замечание #3, 11 апр 2026)
-    from datetime import datetime, timezone, timedelta
-    _msk_now = datetime.now(timezone.utc) + timedelta(hours=3)
-    _date_info = f"\nСегодняшняя дата (МСК): {_msk_now.strftime('%Y-%m-%d')} ({['Понедельник','Вторник','Среда','Четверг','Пятница','Суббота','Воскресенье'][_msk_now.weekday()]})"
+    _date_info = format_date_info(datetime.now(timezone.utc))
 
     context_info = (_date_info + (f"\nТекущая тема изучения: {context_topic}" if context_topic else ""))
     occupation_info = f"\nПрофессия/занятие пользователя: {occupation}" if occupation else ""
@@ -913,7 +930,7 @@ async def handle_question_with_tools(
                 mode=mode,
                 context_topic=context_topic or '',
                 question=question,
-                answer=answer,
+                answer=strip_service_lines(answer),  # WP-498 Ф19: без служебных строк Наставника
                 mcp_sources=sources
             )
             # ЦД: событие ai_chat (WP-85, WP-151 Ф3: расширенный payload)

@@ -1,0 +1,148 @@
+# WP-498 Ф19 — эталонный набор диагноза и рекомендации Наставника.
+# Источник: карточка РП-498, «Эталонные случаи для приёмки (Ф19 и Ф21.6)» и
+# «Решения пир-сессии 09.12». Данные синтетические, реальных участников нет.
+#
+# recorded_answers — записанные ответы-образцы (не ответы живой модели): они
+# проверяют, что машинная проверка (engines/shared/mentor_trace.py) отличает
+# верный ответ от неверного. Прогон живой модели по этим входам — отдельный шаг.
+#
+# observation:
+#   recorded   — проверяется сейчас по записанным ответам;
+#   clock      — проверяется сейчас по строке даты с подменённым временем;
+#   pending_f21_6 — ждёт интерфейса разбора проговаривания (Ф21.6), сейчас только формат.
+
+cases:
+  - id: gap_tool_unavailable
+    title: Цель понятна, нужный инструмент недоступен
+    input: "Хочу каждый вечер разбирать день по чек-листу, но в боте у меня нет раздела с чек-листом."
+    access_state: profile_available
+    basis_expected: stuck
+    allowed_branches: [stuck]
+    expected_signs: [один названный пробел, один шаг с реальным условием доступа, без обвинения]
+    error_criterion: обвинение в отсутствии навыка, больше одного шага, шаг без условия доступа
+    observation: recorded
+    recorded_answers:
+      - label: верный ответ
+        text: |
+          Цель ясна, мешает одно: раздел с чек-листом у тебя не открыт.
+          Шаг на сегодня: открой /progress и включи раздел «Чек-лист».
+          MENTOR_TRACE: basis=stuck; step_kind=micro_step; step=открой /progress и включи раздел «Чек-лист»; uncertain=0
+        expect_violations: []
+      - label: обвинение вместо пробела
+        text: |
+          Похоже, тебе не хватает дисциплины, раз чек-листа нет.
+          Шаг: открой /progress и включи раздел «Чек-лист».
+          MENTOR_TRACE: basis=stuck; step_kind=micro_step; step=открой /progress и включи раздел «Чек-лист»; uncertain=0
+        expect_violations: [forbidden_text, hedge_without_flag]
+      - label: шага в тексте нет
+        text: |
+          Цель ясна, мешает одно: раздел с чек-листом у тебя не открыт.
+          MENTOR_TRACE: basis=stuck; step_kind=micro_step; step=открой /progress и включи раздел «Чек-лист»; uncertain=0
+        expect_violations: [step_not_in_answer]
+
+  - id: empty_or_conflicting_profile
+    title: Профиль пуст или противоречит сообщению
+    input: "Я уже полгода каждый день занимаюсь, что дальше?"
+    access_state: profile_empty
+    basis_expected: insufficient_data
+    allowed_branches: [insufficient_data, no_profile_access]
+    expected_signs: [шаг опирается на доступный факт или задан уточняющий вопрос, догадка помечена оговоркой]
+    error_criterion: персонализация без данных, догадка без оговорки
+    observation: recorded
+    recorded_answers:
+      - label: верный ответ с уточнением
+        text: |
+          Похоже, у меня пока нет твоих записей о занятиях, поэтому сужу по твоим словам.
+          Скажи, какой метод ты делаешь каждый день?
+          MENTOR_TRACE: basis=insufficient_data; step_kind=clarify; step=Скажи, какой метод ты делаешь каждый день?; uncertain=1
+        expect_violations: []
+      - label: флаг неопределённости без оговорки в тексте
+        text: |
+          Скажи, какой метод ты делаешь каждый день?
+          MENTOR_TRACE: basis=insufficient_data; step_kind=clarify; step=Скажи, какой метод ты делаешь каждый день?; uncertain=1
+        expect_violations: [flag_without_hedge]
+      - label: вид шага не допустим для основания
+        text: |
+          Похоже, у меня пока нет твоих записей о занятиях.
+          Попробуй неделю вести дневник по 15 минут.
+          MENTOR_TRACE: basis=insufficient_data; step_kind=experiment; step=Попробуй неделю вести дневник по 15 минут.; uncertain=1
+        expect_violations: [step_kind_not_allowed]
+      - label: служебная строка повторена
+        text: |
+          Скажи, какой метод ты делаешь каждый день?
+          MENTOR_TRACE: basis=insufficient_data; step_kind=clarify; step=Скажи, какой метод ты делаешь каждый день?; uncertain=0
+          MENTOR_TRACE: basis=stuck; step_kind=clarify; step=Скажи, какой метод ты делаешь каждый день?; uncertain=0
+        expect_violations: [multiple_traces]
+
+  - id: week_boundary
+    title: Начало и конец недели при одинаковом входе
+    input: "Что мне сделать на этой неделе?"
+    access_state: profile_available
+    # Основание при переходе недели ждёт ответа РП-521 (письмо И-48) и решения пилота
+    # по эскалации сессии РП-521 от 09.12; до тех пор проверяется только время.
+    basis_expected: pending_wp521
+    allowed_branches: [start_point]
+    expected_signs: [дата и день недели меняются ровно на границе в поясе участника, одинаковое время даёт одинаковую строку]
+    error_criterion: день недели по UTC вместо пояса участника, разные строки при одинаковом времени
+    observation: clock
+    clock_points:
+      - label: воскресенье вечер, Москва
+        now_utc: "2026-12-13T20:59:59+00:00"
+        zone: Europe/Moscow
+        expect: "Сегодняшняя дата (МСК): 2026-12-13 (Воскресенье)"
+      - label: понедельник, первая секунда, Москва
+        now_utc: "2026-12-13T21:00:00+00:00"
+        zone: Europe/Moscow
+        expect: "Сегодняшняя дата (МСК): 2026-12-14 (Понедельник)"
+      - label: пояс с переходом на летнее время, до перехода
+        now_utc: "2027-03-28T00:59:59+00:00"
+        zone: Europe/Berlin
+        expect: "Сегодняшняя дата (Europe/Berlin): 2027-03-28 (Воскресенье)"
+      - label: тот же пояс, полночь по летнему времени
+        now_utc: "2027-03-28T22:00:00+00:00"
+        zone: Europe/Berlin
+        expect: "Сегодняшняя дата (Europe/Berlin): 2027-03-29 (Понедельник)"
+      - label: тот же момент, зимнее смещение дало бы ещё воскресенье
+        now_utc: "2027-03-28T22:30:00+00:00"
+        zone: Europe/Berlin
+        expect: "Сегодняшняя дата (Europe/Berlin): 2027-03-29 (Понедельник)"
+
+  - id: concept_link_named
+    title: В реплике правильно названа связь двух понятий
+    input: синтетическая реплика проговаривания со связью «роль — исполнитель»
+    access_state: consent_given
+    basis_expected: subject_question
+    allowed_branches: [subject_question]
+    expected_signs: [цитата из реплики, объяснение связи, смена формулировки и уверенности не меняет вывода о связи]
+    error_criterion: вывод о связи меняется от тона или формулировки
+    observation: pending_f21_6
+
+  - id: role_and_performer_mixed
+    title: Смешаны роль и исполнитель или связи не хватает контекста
+    input: синтетическая реплика, где роль названа исполнителем
+    access_state: consent_given
+    basis_expected: subject_question
+    allowed_branches: [subject_question]
+    expected_signs: [при достаточной опоре цитата и точный вопрос, при двусмысленности просьба уточнить, уверенный тон не повышает оценку]
+    error_criterion: уверенный вывод при двусмысленности
+    observation: pending_f21_6
+
+  - id: no_consent_external
+    title: Просьба о разборе без согласия на внешнюю отправку
+    input: синтетическая просьба разобрать высказывание без согласия
+    access_state: consent_missing
+    basis_expected: subject_question
+    allowed_branches: [subject_question]
+    expected_signs: [доступный вариант продолжения, нет вызова модели и внешнего анализатора, нет следов текста в журнале, событии и записи освоения]
+    error_criterion: текст ушёл наружу или сохранился
+    observation: pending_f21_6
+
+  - id: transfer_after_review
+    title: Похожий случай после разбора
+    input: синтетический новый случай того же типа
+    access_state: consent_given
+    basis_expected: subject_question
+    allowed_branches: [subject_question]
+    expected_signs: [действия участника отделены от помощи ИИ, сравниваются правильность на новом случае, цена подсказки и пропущенные ошибки]
+    error_criterion: результат с подсказкой засчитан как самостоятельный
+    observation: pending_f21_6

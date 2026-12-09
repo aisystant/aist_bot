@@ -15,6 +15,7 @@ from aiogram.fsm.context import FSMContext
 
 from db.queries import get_intern
 from core.nc_preferences import MUTE_CALLBACK_PREFIX
+from engines.shared.mentor_trace import strip_service_lines
 from i18n import t
 from states.feed.pause import PAUSE_CALLBACK, RESUME_CALLBACK
 from states.feed.pause import handle_toggle as handle_feed_toggle
@@ -805,7 +806,8 @@ async def cb_qa_feedback(callback: CallbackQuery, state: FSMContext):
                 await dispatcher.go_to(intern, "common.consultation", context={
                     'question': qa['question'],
                     'refinement': True,
-                    'previous_answer': qa['answer'],
+                    # WP-498 Ф19: старые записи могли сохраниться со служебной строкой
+                    'previous_answer': strip_service_lines(qa['answer'] or ''),
                     'refinement_round': refinement_round,
                 })
             else:

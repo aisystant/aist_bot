@@ -27,6 +27,7 @@
 | P-18 | [Контракт выпуска — pilot → production](process-18-release-contract.md) | Смысл дрейфа, разрешённые различия сред, классификация дельт, audit-trail `incident-ok` (WP-562 Ф1) | `.githooks/pre-push`, `release-governance/incident-ok/` |
 | P-20 | [Свободный чат через агента платформы](process-20-interlocutor-flag.md) | Флаг: вопрос владельца уходит в агента `iwe-interlocutor` с пропуском человека, запасной путь прежний (РП-262 Ф4) | `engines/shared/interlocutor_client.py`, `states/common/consultation.py` |
 | P-21 | [Единая запись быстрой заметки](process-21-fleeting-note-save-path.md) | Заметка с точкой, пересланная, голосовая и от Siri пишется одной функцией: те же проверки, пометка источника, один след для платформы, отмена голосовой, строка замера (WP-384) | `core/fleeting_notes.py` |
+| P-22 | [Служебная строка Наставника и эталонная проверка](process-22-mentor-trace.md) | Наставник дописывает основание, один шаг и флаг неопределённости служебной строкой; бот снимает её до показа и проверяет без модели-судьи, в журнал только коды; эталоны Ф19 и дата с явным временем (WP-498 Ф19) | `engines/shared/mentor_trace.py`, `states/common/consultation.py` |
 
 ---
 
