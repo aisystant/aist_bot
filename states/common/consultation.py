@@ -1276,7 +1276,10 @@ class ConsultationState(BaseState):
             typing_task.cancel()
         if not result:
             return False
-        answer = result["text"].strip()
+        if result.get("outcome") == "need_confirmation":
+            answer = interlocutor_client.confirmation_text(result)
+        else:
+            answer = result["text"].strip()
         response = self._format_response(answer, interlocutor_client.source_labels(result.get("sources")), lang)
         for part in prepare_html_parts(response):
             await self.send(user, part, parse_mode="HTML")
@@ -1336,9 +1339,12 @@ class ConsultationState(BaseState):
             if notes is not None:
                 notes['login_invite'] = True
             return False
-        if result.kind in (ic.KIND_ANSWER, ic.KIND_AGENT_MESSAGE):
+        if result.kind in (ic.KIND_ANSWER, ic.KIND_AGENT_MESSAGE, ic.KIND_NEED_CONFIRMATION):
             self._count(result.kind)
-            answer = result.data["text"].strip()
+            if result.kind == ic.KIND_NEED_CONFIRMATION:
+                answer = ic.confirmation_text(result.data)  # gateway text as is, url on its own line
+            else:
+                answer = result.data["text"].strip()
             response = self._format_response(answer, ic.source_labels(result.data.get("sources")), lang)
             parts = prepare_html_parts(response)
             keyboard = _build_forget_keyboard(lang) if result.kind == ic.KIND_ANSWER else None

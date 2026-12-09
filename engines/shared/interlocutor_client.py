@@ -8,9 +8,19 @@
   INTERLOCUTOR_URL         - адрес POST /v1/turn; пусто = выключено для всех.
   INTERLOCUTOR_THREAD_MODE - "1" = выпуск А (WP-262 Ф10): нить хранит агент, бот не шлёт историю и при
                              сбое агента сам не отвечает; иначе прежнее поведение.
+  GATEWAY_READ_PASS        - "1" = (WP-262 F4 1b, ЧЕРНОВИК) бот не отдаёт агенту вход человека, а меняет его
+                             на пропуск чтения у шлюза (до 15 мин, только чтение); иначе прежнее поведение.
+  SECRETARY_PASS           - "1" = на каждый ход бот просит у шлюза разрешение окна (до 60 с) и кладёт его в
+                             тело хода (`window_permission`); действует только вместе с GATEWAY_READ_PASS.
+  BOT_WINDOW_KEY           - секрет окна для шлюза; обязателен, пока включён любой из двух флагов. Пусто при
+                             включённом флаге = ошибка настройки: один раз пишется в журнал, ход получает
+                             класс «временный сбой», вход человека агенту не уходит.
   Кому отвечает агент, решает вызывающий: всем, кто прошёл проверку подписки (WP-262 F4, 20.11).
 
-В журнал пишутся только длительность и код исхода: вопросы, ответы и пропуск не пишутся.
+Ответ агента `need_confirmation` (шлюз просит подтверждение) показывается как есть, запасной ответ
+не подставляется.
+
+В журнал пишутся только длительность и код исхода: вопросы, ответы, вход и пропуск не пишутся.
 """
 
 import asyncio
@@ -19,7 +29,8 @@ import os
 import time
 import weakref
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlsplit
 
 import aiohttp
 
@@ -34,12 +45,21 @@ RETRY_PAUSE_S = 1.0
 # Result classes of one turn (WP-262 F10). The class decides what the window does next.
 KIND_ANSWER = "answer"              # agent answered: show it
 KIND_AGENT_MESSAGE = "agent_message"  # agent text that must not be replaced (fallback_allowed=false)
+KIND_NEED_CONFIRMATION = "need_confirmation"  # gateway asks the person to confirm: show text as is
 KIND_NO_PASS = "no_pass"            # no pass or the agent asks to log in
 KIND_RETRIABLE = "retriable"        # transport failure, 429/5xx, tool_timeout, source_unavailable
 KIND_ERROR = "error"                # other 4xx (incl. 409), unexpected outcome or body
 KIND_DISABLED = "disabled"          # no agent address
 
 _RETRIABLE_OUTCOMES = ("tool_timeout", "source_unavailable")
+
+# DRAFT gateway paths and agent id (WP-262 F4 1b): the final format comes with WP-560 P3 on 19.12.
+PASS_READ_PATH = "/passes/read"
+PASS_WINDOW_PERMISSION_PATH = "/passes/window-permission"
+PASS_AGENT_ID = "iwe-interlocutor"
+WINDOW_KEY_HEADER = "X-Window-Key"
+PASS_REFRESH_MARGIN_S = 60.0
+GATEWAY_TIMEOUT_S = 10.0
 
 
 def is_enabled() -> bool:
@@ -50,6 +70,16 @@ def is_enabled() -> bool:
 def thread_mode_enabled() -> bool:
     """Release A switch: the agent keeps the thread, the bot does not send history (read on every call)."""
     return os.getenv("INTERLOCUTOR_THREAD_MODE", "").strip() == "1"
+
+
+def read_pass_enabled() -> bool:
+    """Switch: send the agent a read pass instead of the person's login (read on every call)."""
+    return os.getenv("GATEWAY_READ_PASS", "").strip() == "1"
+
+
+def secretary_pass_enabled() -> bool:
+    """Switch: ask a window permission per turn. Effective only together with the read pass."""
+    return read_pass_enabled() and os.getenv("SECRETARY_PASS", "").strip() == "1"
 
 
 _chat_locks: "weakref.WeakValueDictionary[int, asyncio.Lock]" = weakref.WeakValueDictionary()
@@ -117,6 +147,121 @@ async def _delete_json(url: str, token: str, timeout_s: float) -> Optional[Dict[
             return data if isinstance(data, dict) else None
 
 
+def _gateway_origin() -> str:
+    from config import GATEWAY_MCP_URL
+
+    parts = urlsplit(GATEWAY_MCP_URL)
+    return f"{parts.scheme}://{parts.netloc}"
+
+
+async def _gateway_post(url: str, token: str, window_key: str, payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """POST to the gateway pass endpoints with the person's login and the window key (never logged)."""
+    timeout = aiohttp.ClientTimeout(total=GATEWAY_TIMEOUT_S)
+    headers = {"Authorization": f"Bearer {token}", WINDOW_KEY_HEADER: window_key}
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        async with session.post(url, json=payload, headers=headers) as response:
+            if response.status != 200:
+                logger.warning("[Interlocutor] gateway pass http %s", response.status)
+                raise HttpStatusError(response.status)
+            data = await response.json()
+            return data if isinstance(data, dict) else None
+
+
+# chat_id -> (read pass, expires_at unix seconds); process memory only
+_pass_cache: Dict[int, Tuple[str, float]] = {}
+_window_key_error_logged = False
+
+
+def _window_key() -> str:
+    return os.getenv("BOT_WINDOW_KEY", "").strip()
+
+
+def _pass_fresh(entry: Optional[Tuple[str, float]]) -> bool:
+    return bool(entry) and entry[1] - PASS_REFRESH_MARGIN_S > time.time()
+
+
+async def _person_token(chat_id: int) -> Tuple[Optional[str], Optional[str]]:
+    """The person's login as today: (token, None) or (None, failure kind)."""
+    from clients.gateway_mcp import gateway_mcp
+
+    try:
+        token = await gateway_mcp.access_token_for(chat_id)
+    except Exception as exc:
+        logger.warning("[Interlocutor] pass lookup failed: %s", type(exc).__name__)
+        return None, KIND_RETRIABLE
+    if token:
+        return token, None
+    if gateway_mcp.is_connected(chat_id):
+        # Signed in, but the login could not be refreshed now (a temporary failure): not "no pass".
+        logger.info("[Interlocutor] pass refresh failed for a signed-in user")
+        return None, KIND_RETRIABLE
+    logger.info("[Interlocutor] skipped: no url or no pass for user")
+    return None, KIND_NO_PASS
+
+
+def _window_key_or_misconfig() -> Optional[str]:
+    """The window key, or None after one error-level log (a switch is on but the key is empty)."""
+    global _window_key_error_logged
+    key = _window_key()
+    if not key and not _window_key_error_logged:
+        _window_key_error_logged = True
+        logger.error("[Interlocutor] BOT_WINDOW_KEY is empty while a pass switch is on: turns are refused")
+    return key or None
+
+
+async def credential_for(chat_id: int) -> Tuple[Optional[str], Optional[str]]:
+    """What the bot sends the agent for this chat: (credential, None) or (None, failure kind).
+
+    Switch off: the person's login, exactly as before. Switch on: a read pass obtained at the gateway for
+    that login, cached per chat until 60 s before expiry; the login itself is never sent to the agent.
+    """
+    if not read_pass_enabled():
+        return await _person_token(chat_id)
+    window_key = _window_key_or_misconfig()
+    if window_key is None:
+        return None, KIND_RETRIABLE
+    cached = _pass_cache.get(chat_id)
+    if cached and _pass_fresh(cached):
+        return cached[0], None
+    _pass_cache.pop(chat_id, None)
+    token, failure = await _person_token(chat_id)
+    if token is None:
+        return None, failure
+    url = _gateway_origin() + PASS_READ_PATH
+    try:
+        data = await _gateway_post(url, token, window_key, {"agent_id": PASS_AGENT_ID})
+    except (aiohttp.ClientError, TimeoutError, ValueError, HttpStatusError) as exc:
+        logger.warning("[Interlocutor] read pass failed: %s", type(exc).__name__)
+        return None, _classify_exception(exc)
+    value = data.get("pass") if data else None
+    expires_at = data.get("expires_at") if data else None
+    if not isinstance(value, str) or not value or isinstance(expires_at, bool) or not isinstance(expires_at, (int, float)):
+        logger.warning("[Interlocutor] read pass: malformed body")
+        return None, KIND_ERROR
+    _pass_cache[chat_id] = (value, float(expires_at))
+    return value, None
+
+
+async def window_permission_for(chat_id: int) -> Optional[str]:
+    """One-time window permission for a Secretary pass; None on any failure (the turn goes on without it)."""
+    if not secretary_pass_enabled():
+        return None
+    window_key = _window_key_or_misconfig()
+    if window_key is None:
+        return None
+    token, _ = await _person_token(chat_id)
+    if token is None:
+        return None
+    url = _gateway_origin() + PASS_WINDOW_PERMISSION_PATH
+    try:
+        data = await _gateway_post(url, token, window_key, {"agent_id": PASS_AGENT_ID})
+    except (aiohttp.ClientError, TimeoutError, ValueError, HttpStatusError) as exc:
+        logger.warning("[Interlocutor] window permission failed: %s", type(exc).__name__)
+        return None
+    value = data.get("permission") if data else None
+    return value if isinstance(value, str) and value else None
+
+
 @dataclass(frozen=True)
 class TurnResult:
     kind: str
@@ -127,6 +272,8 @@ class TurnResult:
 def _classify(data: Optional[Dict[str, Any]]) -> str:
     outcome = data.get("outcome") if data else None
     has_text = bool(data) and isinstance(data.get("text"), str) and bool(data["text"].strip())
+    if outcome == "need_confirmation" and has_text:
+        return KIND_NEED_CONFIRMATION
     if has_text and data.get("fallback_allowed") is False:
         return KIND_AGENT_MESSAGE
     if outcome == "answer" and has_text:
@@ -156,23 +303,12 @@ async def turn(
     send_history: bool,
 ) -> TurnResult:
     """One agent turn with a classified result. `turn_id` is given by the caller so a retry reuses it."""
-    from clients.gateway_mcp import gateway_mcp
-
     url = os.getenv("INTERLOCUTOR_URL", "").strip()
     if not url:
         return TurnResult(KIND_DISABLED)
-    try:
-        token = await gateway_mcp.access_token_for(chat_id)
-    except Exception as exc:
-        logger.warning("[Interlocutor] pass lookup failed: %s", type(exc).__name__)
-        return TurnResult(KIND_RETRIABLE)
-    if not token:
-        if gateway_mcp.is_connected(chat_id):
-            # Signed in, but the pass could not be refreshed now (a temporary failure): not "no pass".
-            logger.info("[Interlocutor] pass refresh failed for a signed-in user")
-            return TurnResult(KIND_RETRIABLE)
-        logger.info("[Interlocutor] skipped: no url or no pass for user")
-        return TurnResult(KIND_NO_PASS)
+    token, failure = await credential_for(chat_id)
+    if token is None:
+        return TurnResult(failure or KIND_ERROR)
     payload: Dict[str, Any] = {
         "text": question[:MAX_TEXT_CHARS],
         "turn_id": turn_id,
@@ -181,6 +317,9 @@ async def turn(
     }
     if send_history:
         payload["history"] = build_history(history_pairs)
+    permission = await window_permission_for(chat_id)
+    if permission:
+        payload["window_permission"] = permission
     started = time.monotonic()
     try:
         data = await _post_json(url, token, payload, BUDGET_S + 5)
@@ -204,7 +343,7 @@ async def ask(
     result = await turn(
         chat_id, question, history_pairs, language, make_turn_id(chat_id), send_history=True
     )
-    if result.kind in (KIND_ANSWER, KIND_AGENT_MESSAGE):
+    if result.kind in (KIND_ANSWER, KIND_AGENT_MESSAGE, KIND_NEED_CONFIRMATION):
         return result.data
     return None
 
@@ -217,24 +356,26 @@ def _thread_url(turn_url: str) -> str:
 async def forget(chat_id: int) -> str:
     """Ask the agent to delete the person's thread now. Returns "forgotten", "refused" (the agent could not
     delete: pass or source problem), "failed" (network/HTTP error) or "skipped" (nothing to call)."""
-    from clients.gateway_mcp import gateway_mcp
-
     url = os.getenv("INTERLOCUTOR_URL", "").strip()
     if not url:
         return "skipped"
-    try:
-        token = await gateway_mcp.access_token_for(chat_id)
-    except Exception as exc:
-        logger.warning("[Interlocutor] pass lookup failed: %s", type(exc).__name__)
-        return "failed"
-    if not token:
-        return "failed" if gateway_mcp.is_connected(chat_id) else "skipped"
+    token, failure = await credential_for(chat_id)
+    if token is None:
+        return "skipped" if failure == KIND_NO_PASS else "failed"
     try:
         data = await _delete_json(_thread_url(url), token, FORGET_TIMEOUT_S)
     except (aiohttp.ClientError, TimeoutError, ValueError, HttpStatusError) as exc:
         logger.warning("[Interlocutor] forget failed: %s", type(exc).__name__)
         return "failed"
     return "forgotten" if data and data.get("outcome") == "forgotten" else "refused"
+
+
+def confirmation_text(data: Dict[str, Any]) -> str:
+    """Text of a need_confirmation outcome as the window shows it: the gateway text, then the url on its own line."""
+    text = (data.get("text") or "").strip()
+    confirmation = data.get("confirmation")
+    url = confirmation.get("url") if isinstance(confirmation, dict) else None
+    return f"{text}\n{url}" if isinstance(url, str) and url.strip() else text
 
 
 def source_labels(sources: Any, limit: int = 2) -> List[str]:

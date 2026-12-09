@@ -106,7 +106,7 @@ def test_chat_lock_is_one_per_person():
             {"outcome": "source_unavailable", "text": "ключ отклонён", "fallback_allowed": False},
             ic.KIND_AGENT_MESSAGE,
         ),
-        ({"outcome": "need_confirmation", "text": "подтвердите"}, ic.KIND_ERROR),
+        ({"outcome": "need_confirmation", "text": "подтвердите"}, ic.KIND_NEED_CONFIRMATION),
         (None, ic.KIND_ERROR),
     ],
 )
