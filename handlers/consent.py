@@ -281,7 +281,7 @@ async def show_consent_optout(message: Message) -> None:
         aisystant_id = await get_aisystant_id(chat_id)
         if aisystant_id:
             await message.answer(
-                _LINKED_BUT_SYNCING_TEXT,
+                _LOGIN_STEP_TEXT,
                 parse_mode="HTML",
                 reply_markup=await _retry_keyboard(chat_id),
             )
@@ -319,7 +319,7 @@ async def show_consent_revoke(message: Message) -> None:
         aisystant_id = await get_aisystant_id(chat_id)
         if aisystant_id:
             await message.answer(
-                _LINKED_BUT_SYNCING_TEXT,
+                _LOGIN_STEP_TEXT,
                 parse_mode="HTML",
                 reply_markup=await _retry_keyboard(chat_id),
             )
@@ -368,7 +368,7 @@ async def _retry_keyboard(chat_id: int) -> InlineKeyboardMarkup:
             buttons.append([InlineKeyboardButton(text="🔑 Войти через Aisystant", url=auth_url)])
         except Exception as exc:
             logger.warning("[_retry_keyboard] get_authorization_url(%s) failed: %s", chat_id, exc)
-    buttons.append([InlineKeyboardButton(text="🔄 Попробовать снова", callback_data="consent_retry_status")])
+    buttons.append([InlineKeyboardButton(text="Я уже вошёл — проверить", callback_data="consent_retry_status")])
     return InlineKeyboardMarkup(inline_keyboard=buttons)
 
 
@@ -381,10 +381,12 @@ _NOT_LINKED_TEXT = (
 )
 
 
-_LINKED_BUT_SYNCING_TEXT = (
-    "⏳ <b>Аккаунт привязан, идёт синхронизация</b>\n\n"
-    "Иногда синхронизация не завершается сама — если ты ещё не входил через "
-    "Aisystant (Ory), это самый быстрый способ. Уже входил? Нажми «🔄 Попробовать снова»."
+# Aisystant account found by Telegram, but the platform does not know the person yet: nothing happens on its
+# own for most people, so the screen asks for the one login instead of promising a "sync" (WP-554 F17).
+_LOGIN_STEP_TEXT = (
+    "🔑 <b>Остался один шаг — войти в Aisystant</b>\n\n"
+    "Чтобы платформа узнала тебя, войди один раз в свой аккаунт Aisystant. "
+    "После входа бот сам продолжит."
 )
 
 
@@ -410,7 +412,7 @@ async def show_consent_optin(message: Message, chat_id: int | None = None) -> No
         from db.queries.aisystant import get_aisystant_id
         aisystant_id = await get_aisystant_id(chat_id)
         if aisystant_id:
-            await message.answer(_LINKED_BUT_SYNCING_TEXT, parse_mode="HTML", reply_markup=await _retry_keyboard(chat_id))
+            await message.answer(_LOGIN_STEP_TEXT, parse_mode="HTML", reply_markup=await _retry_keyboard(chat_id))
         else:
             await message.answer(_NOT_LINKED_TEXT, parse_mode="HTML", reply_markup=_link_keyboard())
         return
@@ -446,7 +448,7 @@ async def cmd_consent(message: Message, command: CommandObject):
         aisystant_id = await get_aisystant_id(chat_id)
         if aisystant_id:
             await message.answer(
-                _LINKED_BUT_SYNCING_TEXT,
+                _LOGIN_STEP_TEXT,
                 parse_mode="HTML",
                 reply_markup=await _retry_keyboard(chat_id),
             )
@@ -617,11 +619,11 @@ async def on_consent_accept(callback: CallbackQuery):
             # WP-544 Ф2: not_authorized/token_expired — не сетевой сбой, а
             # отсутствующий/протухший ключ входа (Ory). "Попробуй позже" тут
             # ложная подсказка — повтор без входа даст тот же отказ. Показываем
-            # экран с кнопкой входа (уже используется в _LINKED_BUT_SYNCING_TEXT).
+            # экран с кнопкой входа (уже используется в _LOGIN_STEP_TEXT).
             if gateway_mcp.last_call_error in ("not_authorized", "token_expired"):
                 await callback.answer()
                 await callback.message.answer(
-                    _LINKED_BUT_SYNCING_TEXT,
+                    _LOGIN_STEP_TEXT,
                     parse_mode="HTML",
                     reply_markup=await _retry_keyboard(user_id),
                 )
@@ -803,7 +805,7 @@ async def on_consent_link_now(callback: CallbackQuery):
     account_id = await resolve_ory_id_from_chat(chat_id)
     if not account_id:
         await callback.message.answer(
-            _LINKED_BUT_SYNCING_TEXT,
+            _LOGIN_STEP_TEXT,
             parse_mode="HTML",
             reply_markup=await _retry_keyboard(chat_id),
         )
@@ -926,7 +928,7 @@ async def on_consent_from_onboarding(callback: CallbackQuery):
     if not account_id:
         # Aisystant был «привязан» по флагу, но Ory UUID ещё не появился — sync-задержка.
         await callback.message.answer(
-            _LINKED_BUT_SYNCING_TEXT,
+            _LOGIN_STEP_TEXT,
             parse_mode="HTML",
             reply_markup=await _retry_keyboard(chat_id),
         )
@@ -965,7 +967,7 @@ async def on_consent_retry_status(callback: CallbackQuery):
     account_id = await resolve_ory_id_from_chat(chat_id)
     if not account_id:
         await callback.message.answer(
-            _LINKED_BUT_SYNCING_TEXT,
+            _LOGIN_STEP_TEXT,
             parse_mode="HTML",
             reply_markup=await _retry_keyboard(chat_id),
         )
@@ -983,7 +985,7 @@ async def on_consent_retry_status(callback: CallbackQuery):
         return
 
     await callback.message.answer(
-        "✅ <b>Идентификатор подтянулся.</b>\n\nТеперь можно дать согласие:",
+        "✅ <b>Вход подтверждён.</b>\n\nТеперь можно дать согласие:",
         parse_mode="HTML",
     )
     await callback.message.answer(
