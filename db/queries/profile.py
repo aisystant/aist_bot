@@ -20,6 +20,7 @@ from db.connection import (
 )
 from config import get_logger
 from db.sql_helpers import delete_from as _delete_from_sql
+from db.queries.erasure import ErasureMarkUnavailable, record_erasure
 
 logger = get_logger(__name__)
 
@@ -238,9 +239,18 @@ async def delete_all_user_data(chat_id: int) -> dict:
 
     Ref: DP.D.028 (User Data Tiers — протокол удаления), WP-476 (ЦД в удалении).
     """
+    # WP-554 F17: the erasure mark comes first and alone; without it the LMS loader would recreate the
+    # person within a minute, so nothing is deleted when it cannot be written.
+    try:
+        await record_erasure(chat_id)
+    except ErasureMarkUnavailable as e:
+        failures: list[str] = []
+        _record_required_cleanup_failure(failures, "erasure.mark", e)
+        raise IncompleteUserDataDeletion(failures, {}) from e
+
     pool = await get_pool()
     result = {}
-    failures: list[str] = []
+    failures = []
 
     async with pool.acquire() as conn:
         for schema, table, column in _main_optional_tables():
@@ -700,8 +710,8 @@ async def delete_all_user_data(chat_id: int) -> dict:
     # остаётся резолвируемым (см. account_id lookup выше) для повторной
     # попытки, если любая предыдущая нога упала. result.update() только
     # после commit — rollback не должен оставлять в result чужие счётчики.
-    # Известное ограничение: "нет ory_identity" неотличимо от "уже удалено
-    # ранее" — полное H-306 требует durable job/tombstone, не строится тут.
+    # "нет ory_identity" после удаления различим через отметку WP-554 F17
+    # (record_erasure в начале функции).
     if not failures:
         try:
             from db.connection import get_persona_pool

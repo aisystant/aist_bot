@@ -1566,6 +1566,34 @@ async def _ory_guard_response(
     )
 
 
+async def _erased_return_response(telegram_user_id: int) -> web.Response:
+    """WP-554 F17: the person erased their data earlier; the account is restored only by their answer."""
+    text = (
+        "Вы раньше удалили свои данные из бота. Восстановить вашу учётную запись и начать заново?\n\n"
+        "Удалённое не вернётся: восстановится только вход и доступ по подписке."
+    )
+    if _bot_instance:
+        from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+        from db.queries.erasure import ERASED_RETURN_NO, ERASED_RETURN_YES
+        keyboard = InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="Да, вернуться", callback_data=ERASED_RETURN_YES),
+            InlineKeyboardButton(text="Нет", callback_data=ERASED_RETURN_NO),
+        ]])
+        try:
+            await _bot_instance.send_message(chat_id=telegram_user_id, text=text, reply_markup=keyboard)
+        except Exception:
+            logger.warning("[OryOAuth] Return question could not be sent to Telegram")
+    return web.Response(
+        text=(
+            "<html><body style='font-family:sans-serif;text-align:center;padding:50px'>"
+            "<h1>Вы раньше удалили свои данные</h1>"
+            "<p>Вернитесь в Telegram: там вопрос, восстановить ли вашу учётную запись.</p></body></html>"
+        ),
+        content_type="text/html",
+        status=200,
+    )
+
+
 async def ory_callback_handler(request: web.Request) -> web.Response:
     """Обрабатывает OAuth callback от Ory (WP-187: бот+Ory, T0→T1).
 
@@ -1698,6 +1726,25 @@ async def ory_callback_handler(request: web.Request) -> web.Response:
                 telegram_user_id, status=503, title="Проверка временно недоступна",
                 message="Не удалось завершить вход. Попробуйте позже; привязка не изменена.",
             )
+
+    # WP-554 F17: a person who erased their data is not linked again until they explicitly choose to
+    # return (pilot decision 3A); the login alone does not lift the mark.
+    from db.queries.erasure import ErasureMarkUnavailable, is_erased, remember_pending_return
+    # Without the link guard the userinfo e-mail is unverified: match and lift by the account only, so a
+    # login with someone else's address can neither find nor lift their mark.
+    erasure_email = email if ORY_LINK_GUARD_ENABLED else None
+    try:
+        erased = await is_erased(erasure_email, ory_id)
+    except ErasureMarkUnavailable:
+        logger.warning("[OryOAuth] Erasure check unavailable; link and tokens not saved")
+        return await _ory_guard_response(
+            telegram_user_id, status=503, title="Проверка временно недоступна",
+            message="Не удалось завершить вход. Попробуйте позже; привязка не изменена.",
+        )
+    if erased:
+        logger.info("[OryOAuth] Erased person logged in; asking whether to return")
+        remember_pending_return(telegram_user_id, ory_id, erasure_email)
+        return await _erased_return_response(telegram_user_id)
 
     # Привязываем ory_id к telegram_id (T0→T1) ДО сохранения токенов: при конфликте
     # (аккаунт Ory уже у другой строки) у проигравшей строки не остаётся чужих токенов.
