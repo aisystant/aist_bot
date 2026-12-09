@@ -1192,6 +1192,10 @@ notification_center:
   mute_kind: "🔕 不再发送此类"
   mute_kind_done: "好的，不再发送：「{title}」。可在通知设置中重新开启。"
   mute_kind_refused: "此类通知无法关闭。"
+  answer_recorded: "已记录回答：{label}"
+  answer_already: "回答已记录：{label}"
+  answer_expired: "回答期限已过，操作不会执行。"
+  answer_unavailable: "此请求已无法在此回答。"
   mute_kind_superseded: "此设置刚在另一个窗口中更改，我保持不变。请检查通知设置。"
   kind_title:
     engagement_reactivation: "回归工作"

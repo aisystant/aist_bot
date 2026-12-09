@@ -1192,6 +1192,10 @@ notification_center:
   mute_kind: "🔕 Ne plus envoyer"
   mute_kind_done: "Compris, je n'enverrai plus : « {title} ». Vous pouvez le réactiver dans les paramètres de notification."
   mute_kind_refused: "Ce type de notification ne peut pas être désactivé."
+  answer_recorded: "Réponse enregistrée : {label}"
+  answer_already: "Réponse déjà enregistrée : {label}"
+  answer_expired: "Le délai de réponse est dépassé : l'action ne sera pas effectuée."
+  answer_unavailable: "Cette demande ne peut plus recevoir de réponse ici."
   mute_kind_superseded: "Ce réglage vient d'être modifié dans une autre fenêtre, je l'ai laissé tel quel. Vérifiez vos paramètres de notification."
   kind_title:
     engagement_reactivation: "Reprendre le travail"

@@ -6818,6 +6818,26 @@ notification_center:
     en: "This kind of notification cannot be turned off."
     description: "Ответ, если Центр уведомлений не дал выключить вид"
 
+  answer_recorded:
+    ru: "Ответ записан: {label}"
+    en: "Answer recorded: {label}"
+    description: "Под запросом подтверждения после нажатия кнопки; {label} — выбранный вариант"
+
+  answer_already:
+    ru: "Ответ уже записан: {label}"
+    en: "Answer already recorded: {label}"
+    description: "Повторное нажатие или нажатие другого варианта после первого ответа; {label} — записанный вариант"
+
+  answer_expired:
+    ru: "Срок ответа истёк — действие не будет выполнено."
+    en: "The time to answer has passed — the action will not be done."
+    description: "Нажатие после срока или доставка запроса, срок которого уже прошёл"
+
+  answer_unavailable:
+    ru: "Этот запрос больше нельзя подтвердить отсюда."
+    en: "This request can no longer be answered here."
+    description: "Нажатие из чужого чата или по неизвестному запросу"
+
   mute_kind_superseded:
     ru: "Настройка этого вида только что изменилась в другом окне — я оставил её как есть. Проверьте настройки уведомлений."
     en: "This setting was just changed in another window, so I left it as is. Please check your notification settings."
