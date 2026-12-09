@@ -76,6 +76,10 @@ PLAN_MISSING = "missing"                  # governance repository found, the pla
 PLAN_UNAVAILABLE = "unavailable"          # gateway down, timeout or an unexpected answer
 
 # Outcomes of the person's time zone in the platform profile (WP-262 F12).
+RC_OK = "ok"
+RC_NO_ACCESS = "no_access"
+RC_UNAVAILABLE = "unavailable"
+
 TIME_ZONE_SET = "set"
 TIME_ZONE_UNSET = "unset"
 TIME_ZONE_INVALID_STORED = "invalid_stored"
@@ -1131,6 +1135,26 @@ class GatewayMCPClient:
         if parsed.get("invalid_stored") is True:
             return TIME_ZONE_INVALID_STORED, None
         return TIME_ZONE_UNSET, None
+
+    async def recommendation_context(self, telegram_user_id: int, timeout: float = 4) -> tuple:
+        """Read-only view of the person's last method selection (gateway tool
+        recommendation_context, tool_version 1, WP-521): the person's ISO week, the last
+        issued method or refusal and why it was chosen. Input is empty (identity comes from
+        the token). Never issues or writes anything. Returns (RC_OK, payload dict),
+        (RC_NO_ACCESS, {}) or (RC_UNAVAILABLE, {}); callers treat the last two as "no context"."""
+        result = await self._call(
+            "recommendation_context", {}, telegram_user_id, timeout=timeout, best_effort=True
+        )
+        if result is None:
+            code = _last_call_error.get()
+            return (RC_NO_ACCESS if code in _NO_PASS_ERRORS else RC_UNAVAILABLE), {}
+        if result.get("isError"):
+            return (RC_NO_ACCESS if _time_zone_refusal(result) == TIME_ZONE_NO_ACCESS else RC_UNAVAILABLE), {}
+        parsed = self._parse_text_content(result)
+        if not isinstance(parsed, dict) or "history_state" not in parsed:
+            logger.warning("Gateway: recommendation_context gave no history_state")
+            return RC_UNAVAILABLE, {}
+        return RC_OK, parsed
 
     async def set_person_time_zone(self, telegram_user_id: int, name: str) -> str:
         """Pass the person's choice to the platform, which validates and stores it (gateway tool

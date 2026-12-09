@@ -246,7 +246,9 @@ def test_selection_subcases_cover_the_closed_reason_list_and_basis_codes():
     assert by_reason["repeat_not_mastered"]["uncertain_required"] is True
     others = [s for s in subcases if s["selection_reason"] != "repeat_not_mastered"]
     assert not any(s["uncertain_required"] for s in others)
-    assert not any(s["reachable"] for s in subcases)
+    # достижимы только причины, которые конвейер уже выдаёт; «повтор, не освоен» ждёт исходов освоения
+    assert {s["selection_reason"] for s in subcases if s["reachable"]} == {
+        "first_eligible", "skipped_recent_issuance"}
 
 
 _REPEAT_ANSWER = (

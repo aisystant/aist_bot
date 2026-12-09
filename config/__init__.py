@@ -183,6 +183,7 @@ from .settings import (
 
     # Лента → консультация (WP-498 Ф17)
     FEED_QUESTIONS_VIA_CONSULTATION,
+    MENTOR_RECOMMENDATION_CONTEXT_ENABLED,
 
     # Maintenance mode
     MAINTENANCE_MODE,
@@ -328,6 +329,7 @@ __all__ = [
     'get_channel_context',
     'DEVELOPER_CHAT_ID',
     'FEED_QUESTIONS_VIA_CONSULTATION',
+    'MENTOR_RECOMMENDATION_CONTEXT_ENABLED',
     'CLUB_PUBLISHER_EVENTS_INSTANCE',
     'CLUB_PUBLISHER_PILOT_VIA_CENTER',
     'MAINTENANCE_MODE',
