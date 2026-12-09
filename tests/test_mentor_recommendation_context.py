@@ -80,6 +80,20 @@ async def test_tool_missing_on_gateway_is_unavailable():
     assert await _read(result) == (gw.RC_UNAVAILABLE, {})
 
 
+async def test_refusal_reason_goes_to_the_log_not_the_time_zone_message(caplog):
+    result = {"isError": True, "content": [{"type": "text", "text": "Tool not found: recommendation_context"}]}
+    with caplog.at_level("WARNING"):
+        assert await _read(result) == (gw.RC_UNAVAILABLE, {})
+    text = " ".join(r.getMessage() for r in caplog.records)
+    assert "recommendation_context isError" in text and "Tool not found" in text
+    assert "time zone" not in text
+
+
+async def test_subscription_refusal_is_no_access():
+    result = {"isError": True, "content": [{"type": "text", "text": "Для этой функции требуется активная подписка"}]}
+    assert await _read(result) == (gw.RC_NO_ACCESS, {})
+
+
 async def test_answer_without_history_state_is_unavailable():
     assert await _read(_text({"now": {}})) == (gw.RC_UNAVAILABLE, {})
 

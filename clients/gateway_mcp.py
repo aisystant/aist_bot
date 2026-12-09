@@ -203,6 +203,22 @@ def _time_zone_refusal(result: dict) -> str:
     return TIME_ZONE_UNAVAILABLE
 
 
+def _recommendation_context_refusal(result: dict) -> str:
+    """Classify an isError result of recommendation_context; log why (first 80 chars, no body)."""
+    text = next(
+        (item.get("text") or "" for item in result.get("content", [])
+         if isinstance(item, dict) and item.get("type") == "text"),
+        "",
+    )
+    if result.get("error_code") == "auth" or any(marker in text for marker in _ACCESS_REFUSAL_MARKERS):
+        return RC_NO_ACCESS
+    logger.warning(
+        "Gateway: recommendation_context isError code=%s text=%r",
+        result.get("error_code"), text[:80],
+    )
+    return RC_UNAVAILABLE
+
+
 class GatewayMCPClient:
     """Клиент для Gateway MCP с per-user Ory auth.
 
@@ -1149,7 +1165,7 @@ class GatewayMCPClient:
             code = _last_call_error.get()
             return (RC_NO_ACCESS if code in _NO_PASS_ERRORS else RC_UNAVAILABLE), {}
         if result.get("isError"):
-            return (RC_NO_ACCESS if _time_zone_refusal(result) == TIME_ZONE_NO_ACCESS else RC_UNAVAILABLE), {}
+            return _recommendation_context_refusal(result), {}
         parsed = self._parse_text_content(result)
         if not isinstance(parsed, dict) or "history_state" not in parsed:
             logger.warning("Gateway: recommendation_context gave no history_state")
