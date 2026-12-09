@@ -78,6 +78,10 @@ LEARNING_URL = os.getenv("LEARNING_URL") or os.getenv("DATABASE_URL")  # learnin
 # WP-554 Ф7: отдельная роль с единственным EXECUTE на erase-функцию journal.
 # Без fallback: подмена широким LEARNING_URL разрушит least-privilege границу.
 PRIVACY_DELETION_URL = os.getenv("PRIVACY_DELETION_URL")
+# WP-554 F17: erasure mark (persona.erasure_suppression + learning.erased_account, neon-migrations 330/331).
+# Off until the database owner has applied both migrations; on = a deletion without the mark fails closed.
+ERASURE_MARK_ENABLED = os.getenv("ERASURE_MARK_ENABLED", "false").lower() == "true"
+ERASURE_HMAC_KEYS = os.getenv("ERASURE_HMAC_KEYS")
 REWARDS_URL = os.getenv("REWARDS_URL") or os.getenv("DATABASE_URL")  # rewards.point_balances (WP-253 Ф9.3, проекция баллов)
 # WP-188 Ф17: учёт opt-in/opt-out на трекинг (learning.tracking_consent) через role consent_writer
 # (миграция 113). Отдельный pool — write-pool для GDPR-границы. Fallback на LEARNING_URL — read-only path.

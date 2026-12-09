@@ -32,6 +32,7 @@ def setup_handlers(dp: AiogramDispatcher, dispatcher: BotDispatcher) -> None:
     from .onboarding import onboarding_router
     from .commands import commands_router
     from .callbacks import callbacks_router
+    from .erasure_return import erasure_return_router
     from .settings import settings_router
     from .progress import progress_router
     from .points import points_router
@@ -96,6 +97,7 @@ def setup_handlers(dp: AiogramDispatcher, dispatcher: BotDispatcher) -> None:
     dp.include_router(subscription_stars_router)
     dp.include_router(payments_router)
     dp.include_router(commands_router)
+    dp.include_router(erasure_return_router)
     dp.include_router(callbacks_router)
     dp.include_router(settings_router)
     dp.include_router(progress_router)
