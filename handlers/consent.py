@@ -384,9 +384,8 @@ _NOT_LINKED_TEXT = (
 # Aisystant account found by Telegram, but the platform does not know the person yet: nothing happens on its
 # own for most people, so the screen asks for the one login instead of promising a "sync" (WP-554 F17).
 _LOGIN_STEP_TEXT = (
-    "🔑 <b>Остался один шаг — войти в Aisystant</b>\n\n"
-    "Чтобы платформа узнала тебя, войди один раз в свой аккаунт Aisystant. "
-    "После входа бот сам продолжит."
+    "🔑 <b>Войди в свой аккаунт Aisystant</b>\n\n"
+    "Так платформа узнает тебя. После входа бот покажет, какой аккаунт привязан."
 )
 
 
