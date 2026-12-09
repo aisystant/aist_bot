@@ -1097,6 +1097,7 @@ class ConsultationState(BaseState):
                 role_prompt = None
                 role_context_extra = None
                 mentor_intent = None
+                mentor_trace_requested = False
                 if detected_role:
                     role_prompt = load_role_prompt(detected_role)
                     if role_prompt:
@@ -1119,6 +1120,7 @@ class ConsultationState(BaseState):
                             from engines.shared.mentor_concept_naming import (
                                 format_concept_naming_section,
                             )
+                            from engines.shared.mentor_trace import format_trace_section
                             mentor_intent = detect_mentor_intent(question)
                             if mentor_intent == MENTOR_INTENT_CONCEPT_NAMING:
                                 # WP-498 Ф11: понятие IWE, не метод практикума —
@@ -1126,7 +1128,13 @@ class ConsultationState(BaseState):
                                 role_context_extra = format_concept_naming_section(lang)
                             else:
                                 grounding = await mentor_grounding_search(question, user_chat_id)
-                                role_context_extra = format_grounding_section(grounding, lang)
+                                # WP-498 Ф19: служебная строка основания и шага — для машинной
+                                # проверки диагноза и рекомендации (снимается до показа).
+                                role_context_extra = (
+                                    format_grounding_section(grounding, lang)
+                                    + format_trace_section(lang)
+                                )
+                                mentor_trace_requested = True
 
                 # Conversation history → multi-turn messages
                 history_messages = self._build_history_messages(session_ctx, question) if session_ctx.get('consultation_history') else None
@@ -1163,6 +1171,11 @@ class ConsultationState(BaseState):
                             user_chat_id, named_concept_id, named_entry,
                             resolve_session_type(session_ctx),
                         )
+
+                # WP-498 Ф19: служебная строка снимается до показа; в журнал — только коды.
+                if mentor_trace_requested:
+                    from engines.shared.mentor_trace import process_mentor_answer
+                    answer = process_mentor_answer(answer, user_chat_id)
 
                 # В историю - ответ без подписи роли: подпись и «Источники» нужны читателю, а модели
                 # в хвосте ответа нужна последняя фраза (встречное предложение), не подпись.
