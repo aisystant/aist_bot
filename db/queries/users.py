@@ -92,7 +92,8 @@ _SELECT_JOINED = '''
         s.trial_started_at, s.assessment_state, s.assessment_date,
         s.stats_reset_date, s.notify_template_updates,
         s.onboarding_completed, s.retry_exhausted_date,
-        COALESCE(s.updated_at, u.updated_at) AS updated_at
+        COALESCE(s.updated_at, u.updated_at) AS updated_at,
+        (s.user_id IS NOT NULL) AS has_state
     FROM public.users u
     LEFT JOIN development.user_state s ON s.user_id = u.id
     WHERE u.telegram_id = $1
@@ -125,8 +126,10 @@ async def get_intern(chat_id: int) -> dict:
 
         if row:
             result = _row_to_dict(row)
-            # user exists but no state → create state
-            if result.get('mode') is None:
+            # User exists but has no state row (created by another path, e.g. the Ory link) → create it.
+            # Checked on the raw row: _row_to_dict fills a default mode, so a missing row looked present and
+            # every go_to() updated nothing (WP-554 F17: /mydata_delete fell back to common.start).
+            if not row['has_state']:
                 await conn.execute('''
                     INSERT INTO development.user_state (user_id, chat_id)
                     VALUES ($1, $2) ON CONFLICT DO NOTHING
