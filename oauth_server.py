@@ -1875,6 +1875,9 @@ async def ory_callback_handler(request: web.Request) -> web.Response:
 
     # B stays an index of C (no-op when the writes above agree).
     await sync_login_link(telegram_user_id)
+    # The LMS link (A) follows the account the person logged in to, not the one the LMS found by Telegram.
+    from handlers.link import lms_link_follows_login
+    await lms_link_follows_login(telegram_user_id, ory_id)
 
     # WP-227 Ф6: backfill ЦД при T0→T1 OAuth (вариант B).
     # T0 пользователь впервые получает ory_id — создаём запись в digital_twins.

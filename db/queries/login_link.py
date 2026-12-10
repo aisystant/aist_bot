@@ -147,6 +147,43 @@ async def clear_a(chat_id: int) -> None:
         )
 
 
+A_KEPT = "kept"
+A_SET = "set"
+A_CLEARED = "cleared"
+
+
+async def a_follows_login(chat_id: int, account_id: str) -> tuple[str, Optional[str]]:
+    """After a login the LMS link (A) points to the LMS user of the login account (pilot decision 10.12).
+
+    Returns (outcome, LMS id now in A). The login account without an LMS user clears an A that points to
+    someone else; the clear keeps the "unlinked by the person" mark, so /start does not put the old LMS
+    user back. Raises on a read or write error: the caller keeps A as it was.
+    """
+    persona = await get_persona_pool()
+    async with persona.acquire() as conn:
+        lms_id = await conn.fetchval(
+            "SELECT COALESCE(traits->>'aisystant_suser_id', traits->>'aisystant_id') "
+            "FROM public.ory_identity WHERE account_id = $1::uuid",
+            account_id,
+        )
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        current = await conn.fetchval("SELECT aisystant_id FROM public.users WHERE telegram_id = $1", chat_id)
+        if lms_id:
+            if current == lms_id:
+                return A_KEPT, lms_id
+            await conn.execute(
+                "UPDATE public.users SET aisystant_id = $2, aisystant_linked_at = NOW(), "
+                "updated_at = (NOW() AT TIME ZONE 'utc') WHERE telegram_id = $1",
+                chat_id, lms_id,
+            )
+            return A_SET, lms_id
+    if current is None:
+        return A_KEPT, None
+    await clear_a(chat_id)
+    return A_CLEARED, None
+
+
 async def claim_free_account(chat_id: int, account_id: str) -> bool:
     """C: give a free account (telegram_id empty) to this chat when the chat holds no other account."""
     from helpers.dual_write import _ory_cache
