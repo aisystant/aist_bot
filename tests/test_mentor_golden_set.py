@@ -290,6 +290,22 @@ def test_step_paraphrased_is_still_reported_after_markup_is_ignored():
     assert _violations(answer) == ["step_not_in_answer"]
 
 
+@pytest.mark.parametrize("phrase", ["мне нужно чуть больше контекста", "мне нужно понять чуть больше"])
+def test_asking_for_more_context_counts_as_hedge(phrase):
+    # прогон живой модели 10.12: при пустом профиле модель ставила флаг и писала именно так
+    answer = (
+        f"Чтобы дать точный шаг, {phrase}. Что ты делаешь каждый день?\n"
+        "MENTOR_TRACE: basis=insufficient_data; step_kind=clarify; "
+        "step=Что ты делаешь каждый день?; uncertain={flag}"
+    )
+    assert _violations(answer.replace("{flag}", "1")) == []
+    assert _violations(answer.replace("{flag}", "0")) == ["hedge_without_flag"]
+
+
+def test_prompt_forbids_hedge_as_figure_of_speech():
+    assert "не оборот речи" in format_trace_section("ru")
+
+
 def test_reference_to_visible_profile_is_not_a_hedge():
     # «по тому, что я вижу» — ссылка на доступные данные, не догадка (убрана из перечня 10.12)
     answer = (
