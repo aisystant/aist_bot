@@ -81,7 +81,10 @@ UNCERTAINTY_PHRASES: Tuple[str, ...] = (
     # стопорит» и «Пока не вижу текста задания», но флаг неуверенности не ставила.
     "пока неясно",
     "пока не вижу",
-    "по тому, что я вижу",
+    # Прогон живой модели 10.12: при пустом профиле модель честно ставила флаг и писала
+    # «мне нужно чуть больше контекста», «мне нужно понять чуть больше».
+    "мне нужно чуть больше",
+    "мне нужно понять",
     "не уверен",
 )
 
@@ -152,11 +155,14 @@ def format_trace_section(lang: str = "ru") -> str:
     hedges = "», «".join(UNCERTAINTY_PHRASES)
     lines.extend([
         "ПРАВИЛА:",
-        "1. В ответе ровно ОДИН следующий шаг. В step= скопируй его дословно, как он написан в ответе "
-        "(одна фраза, без точки с запятой).",
+        "1. В ответе ровно ОДИН следующий шаг. Напиши его в ответе одной фразой на отдельной строке "
+        "(не списком и без пояснений в скобках) и скопируй эту фразу в step= целиком, слово в слово, "
+        "без точки с запятой.",
         f"2. Если основание — твоя догадка (профиль пуст, противоречит сообщению, данных мало), "
         f"пометь догадку в тексте одной из фраз: «{hedges}» — и поставь uncertain=1. "
-        "Если догадки нет — этих фраз не используй и ставь uncertain=0.",
+        "Если догадки нет — этих фраз не используй и ставь uncertain=0. Эти фразы — только для "
+        "догадки о человеке, не оборот речи: «Похоже, ты уже нащупал рабочий формат» при "
+        "заполненном профиле — ошибка, пиши «Ты уже нащупал рабочий формат».",
         "2а. Если в ответе ты пишешь, что чего-то не видишь или тебе не хватает данных "
         "(нет текста задания, профиль пуст), это тоже догадка: ставь basis=insufficient_data, "
         "uncertain=1 и используй одну из фраз выше.",
@@ -226,6 +232,19 @@ def extract_trace(answer: str) -> Tuple[str, Optional[MentorTrace], List[str]]:
     return clean, trace, []
 
 
+_MARKUP_RE = re.compile(r"[*_`>]+")
+_SPACES_RE = re.compile(r"\s+")
+
+
+def _plain(text: str) -> str:
+    """Text without markdown emphasis and with collapsed spaces, for the verbatim step check.
+
+    Live run 09.12: the model bolds part of the step in the answer («**5 раз из 7**») and
+    writes the same step without markup in the trace line; the step is still verbatim.
+    """
+    return _SPACES_RE.sub(" ", _MARKUP_RE.sub("", text)).strip().lower()
+
+
 def check_trace(trace: MentorTrace, clean_answer: str) -> List[str]:
     """Проверки 1–5 по разобранной строке и ответу без неё. Пустой список — всё в порядке."""
     violations: List[str] = []
@@ -235,7 +254,7 @@ def check_trace(trace: MentorTrace, clean_answer: str) -> List[str]:
         violations.append(V_UNKNOWN_BASIS)
     elif trace.step_kind not in allowed:
         violations.append(V_STEP_KIND_NOT_ALLOWED)
-    if trace.step.lower() not in answer_lower:
+    if _plain(trace.step) not in _plain(clean_answer):
         violations.append(V_STEP_NOT_IN_ANSWER)
     if any(s in answer_lower for s in FORBIDDEN_SUBSTRINGS):
         violations.append(V_FORBIDDEN_TEXT)
