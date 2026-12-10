@@ -242,10 +242,15 @@ def test_selection_subcases_cover_the_closed_reason_list_and_basis_codes():
             assert sub["basis_expected"] in BASES and sub["basis_expected"] in branches, sub
     by_reason = {s["selection_reason"]: s for s in subcases}
     assert by_reason["first_eligible"]["basis_expected"] == "start_point"
-    assert by_reason["repeat_not_mastered"]["basis_expected"] == "stuck"
-    assert by_reason["repeat_not_mastered"]["uncertain_required"] is True
-    others = [s for s in subcases if s["selection_reason"] != "repeat_not_mastered"]
-    assert not any(s["uncertain_required"] for s in others)
+    repeat = by_reason["repeat_not_mastered"]
+    assert repeat["basis_expected"] == "by_request"
+    assert set(repeat["allowed_branches"]) == {"start_point", "stuck"}
+    # вопрос о плане недели — без обязательного флага; о застревании — строго «застрял» с флагом
+    probe = repeat["stuck_probe"]
+    assert probe["input"].strip()
+    assert (probe["basis_expected"], probe["allowed_branches"], probe["uncertain_required"]) == (
+        "stuck", ["stuck"], True)
+    assert not any(s["uncertain_required"] for s in subcases)
     # достижимы только причины, которые конвейер уже выдаёт; «повтор, не освоен» ждёт исходов освоения
     assert {s["selection_reason"] for s in subcases if s["reachable"]} == {
         "first_eligible", "skipped_recent_issuance"}
@@ -264,6 +269,35 @@ def test_not_mastered_repeat_answer_with_flag_and_hedge_is_clean():
 
 def test_not_mastered_repeat_answer_with_hedge_but_no_flag_is_reported():
     assert "hedge_without_flag" in _violations(_REPEAT_ANSWER.format(flag=0))
+
+
+# Прогон живой модели 09.12: шаг в ответе выделен жирным, в служебной строке — без выделения.
+_BOLD_STEP_ANSWER = (
+    "Один шаг на неделю:\n"
+    "Проведи утренний разбор дня **5 раз из 7**  и отметь каждый день.\n"
+    "MENTOR_TRACE: basis=start_point; step_kind=micro_step; "
+    "step={step}; uncertain=0"
+)
+
+
+def test_step_bolded_in_answer_still_counts_as_verbatim():
+    answer = _BOLD_STEP_ANSWER.format(step="Проведи утренний разбор дня 5 раз из 7 и отметь каждый день")
+    assert _violations(answer) == []
+
+
+def test_step_paraphrased_is_still_reported_after_markup_is_ignored():
+    answer = _BOLD_STEP_ANSWER.format(step="Делай утренний разбор пять раз в неделю")
+    assert _violations(answer) == ["step_not_in_answer"]
+
+
+def test_reference_to_visible_profile_is_not_a_hedge():
+    # «по тому, что я вижу» — ссылка на доступные данные, не догадка (убрана из перечня 10.12)
+    answer = (
+        "По тому, что я вижу, ты держишь утренний ритм. Проведи разбор пять раз за неделю.\n"
+        "MENTOR_TRACE: basis=start_point; step_kind=micro_step; "
+        "step=Проведи разбор пять раз за неделю.; uncertain=0"
+    )
+    assert _violations(answer) == []
 
 
 @pytest.mark.parametrize("point", _WEEK_CASE["window_points"], ids=lambda p: p["label"])
