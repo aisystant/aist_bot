@@ -36,7 +36,7 @@ class FakeConn:
         yield
 
 
-def _claim(monkeypatch, has_row, holder=None):
+def _claim(monkeypatch, has_row, holder=None, take_from=None):
     conn = FakeConn(has_row, holder)
 
     class Pool:
@@ -49,7 +49,7 @@ def _claim(monkeypatch, has_row, holder=None):
 
     monkeypatch.setattr(db.connection, "get_persona_pool", fake_pool)
     dual_write._ory_cache[777] = "stale-account"
-    result = asyncio.run(identity.claim_telegram_for_login_account(777, "acc-login"))
+    result = asyncio.run(identity.claim_telegram_for_login_account(777, "acc-login", take_from=take_from))
     return result, conn.executed
 
 
@@ -83,3 +83,19 @@ def test_account_already_on_this_telegram_is_claimed_again(monkeypatch):
 def test_lms_link_fills_only_an_empty_mapping():
     source = inspect.getsource(aisystant.save_aisystant_link)
     assert "NOT EXISTS (SELECT 1 FROM public.ory_identity x WHERE x.telegram_id = $1)" in source
+
+
+def test_account_held_without_a_login_is_taken_from_that_telegram(monkeypatch):
+    # WP-554 F17, pilot 10.12: the LMS loader gave the account to 555; the login in 777 wins over it.
+    result, executed = _claim(monkeypatch, has_row=True, holder=555, take_from=555)
+    assert result == (identity.CLAIMED, None)
+    assert executed[1] == (
+        "UPDATE public.ory_identity SET telegram_id = $1 WHERE account_id = $2::uuid", (777, "acc-login"),
+    )
+
+
+def test_take_from_does_not_cover_a_different_holder(monkeypatch):
+    # The holder changed after the check: still held, nothing written.
+    result, executed = _claim(monkeypatch, has_row=True, holder=556, take_from=555)
+    assert result == (identity.CLAIM_HELD, 556)
+    assert executed == []

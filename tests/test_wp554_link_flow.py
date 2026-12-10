@@ -553,7 +553,7 @@ async def _locked(_chat_id):
     yield MagicMock(fetchval=AsyncMock(return_value=X))
 
 
-async def _login(monkeypatch, *, holder, claim=("claimed", None), superseded=(), link_error=None):
+async def _login(monkeypatch, *, holder, claim=("claimed", None), superseded=(), link_error=None, take_error=None):
     import oauth_server
 
     request = MagicMock()
@@ -562,7 +562,8 @@ async def _login(monkeypatch, *, holder, claim=("claimed", None), superseded=(),
     bot = MagicMock()
     bot.send_message = AsyncMock()
     create.return_value = (_REQUEST, list(superseded))
-    clear_c = AsyncMock()
+    clear_c, claim_mock = AsyncMock(), AsyncMock(return_value=claim)
+    take = AsyncMock(return_value=claim, side_effect=take_error)
     with patch.object(oauth_server.ory_oauth, "validate_state", AsyncMock(return_value=T2)), \
             patch.object(oauth_server.ory_oauth, "exchange_code", AsyncMock(return_value={"access_token": "a"})), \
             patch.object(oauth_server.ory_oauth, "get_userinfo", AsyncMock(return_value={"sub": X, "email": "me@example.org"})), \
@@ -570,7 +571,8 @@ async def _login(monkeypatch, *, holder, claim=("claimed", None), superseded=(),
             patch("db.queries.login_link.read_b", AsyncMock(return_value=None)), \
             patch("db.queries.login_link.sync_login_link", AsyncMock()), \
             patch("db.queries.login_link.clear_c_of_chat", clear_c), \
-            patch("db.queries.identity.claim_telegram_for_login_account", AsyncMock(return_value=claim)), \
+            patch("db.queries.login_link.take_from_unproven_holder", take), \
+            patch("db.queries.identity.claim_telegram_for_login_account", claim_mock), \
             patch("db.queries.identity.link_ory", link_ory), \
             patch("db.queries.ory_tokens.save_ory_tokens", save_tokens), \
             patch("clients.gateway_mcp.gateway_mcp", MagicMock()), \
@@ -581,7 +583,7 @@ async def _login(monkeypatch, *, holder, claim=("claimed", None), superseded=(),
             patch.object(oauth_server, "_bot_instance", bot):
         response = await oauth_server.ory_callback_handler(request)
     return SimpleNamespace(response=response, bot=bot, create=create, link_ory=link_ory,
-                           save_tokens=save_tokens, clear_c=clear_c)
+                           save_tokens=save_tokens, clear_c=clear_c, take=take, claim=claim_mock)
 
 
 async def test_login_without_persona_row_drops_the_lms_mapping_of_this_chat(monkeypatch, queue):
@@ -614,7 +616,7 @@ async def test_late_holder_found_by_the_claim_gets_the_holder_answer(monkeypatch
 
 async def test_transfer_flag_off_keeps_the_rejection_and_points_to_unlink(monkeypatch, queue):
     monkeypatch.setenv("LINK_TRANSFER_ENABLED", "false")
-    result = await _login(monkeypatch, holder=T1)
+    result = await _login(monkeypatch, holder=login_link.OtherHolder(T1, True))
     assert result.response.status == 409
     assert "/unlink" in result.response.text
     result.create.assert_not_awaited()
@@ -625,11 +627,39 @@ async def test_transfer_flag_off_keeps_the_rejection_and_points_to_unlink(monkey
     assert "/unlink" in result.bot.send_message.await_args.kwargs["text"]
 
 
+async def test_login_wins_over_a_holder_that_never_logged_in(monkeypatch, queue, flag_on):
+    # Pilot 10.12: the LMS loader gave the account to T1, T1 never logged in to it; the login in T2 takes it.
+    result = await _login(monkeypatch, holder=login_link.OtherHolder(T1, False))
+    assert result.response.status == 200
+    result.take.assert_awaited_once_with(T2, X, T1)
+    result.claim.assert_not_awaited()
+    result.link_ory.assert_awaited_once()
+    result.save_tokens.assert_awaited_once()
+    result.create.assert_not_awaited()
+    assert queue == []
+
+
+async def test_holder_that_logged_in_during_the_take_keeps_the_account(monkeypatch, queue):
+    # The recheck under the holder's lock found a login: same answer as a logged-in holder.
+    monkeypatch.setenv("LINK_TRANSFER_ENABLED", "false")
+    result = await _login(monkeypatch, holder=login_link.OtherHolder(T1, False), claim=("held", T1))
+    assert result.response.status == 409 and "/unlink" in result.response.text
+    result.link_ory.assert_not_awaited()
+    result.save_tokens.assert_not_awaited()
+
+
+async def test_failed_take_writes_nothing_more(monkeypatch, queue):
+    result = await _login(monkeypatch, holder=login_link.OtherHolder(T1, False), take_error=RuntimeError("db"))
+    assert result.response.status == 503
+    result.link_ory.assert_not_awaited()
+    result.save_tokens.assert_not_awaited()
+
+
 async def test_transfer_flag_on_asks_the_holder_and_tells_the_new_telegram(monkeypatch, queue, flag_on):
     older = link_transfer.TransferRequest(
         "44444444-4444-4444-4444-444444444444", X, T1, 3003, datetime(2026, 12, 10, 8, 0, tzinfo=timezone.utc),
     )
-    result = await _login(monkeypatch, holder=T1, superseded=[older])
+    result = await _login(monkeypatch, holder=login_link.OtherHolder(T1, True), superseded=[older])
     result.create.assert_awaited_once_with(X, T1, T2)
     result.link_ory.assert_not_awaited()
     result.save_tokens.assert_not_awaited()
@@ -879,3 +909,116 @@ def test_only_the_index_sync_and_the_login_write_the_account_index():
                 if re.search(r"UPDATE public\.users SET ory_id", _norm(open(path, encoding="utf-8").read())):
                     writers.add(os.path.relpath(path, root))
     assert writers == {"db/queries/login_link.py", "db/queries/identity.py"}
+
+
+def _holder_env(monkeypatch, *, b_holders, c_holder, logged_in):
+    """b_holders: answers of b_holder before/after the sync; c_holder: C(X); logged_in: chat -> bool."""
+    answers = list(b_holders)
+    monkeypatch.setattr(login_link, "b_holder", AsyncMock(side_effect=lambda *_: answers.pop(0)))
+    monkeypatch.setattr(login_link, "sync_login_link", AsyncMock())
+    monkeypatch.setattr(login_link, "read_c_telegram", AsyncMock(return_value=(c_holder is not None, c_holder)))
+    monkeypatch.setattr(login_link, "logged_in_to", AsyncMock(side_effect=lambda chat, _acc: logged_in[chat]))
+
+
+async def test_holder_by_persona_with_a_login_keeps_the_account(monkeypatch):
+    _holder_env(monkeypatch, b_holders=[None], c_holder=T1, logged_in={T1: True})
+    assert await login_link.find_other_holder(X, T2) == login_link.OtherHolder(T1, True)
+
+
+async def test_holder_by_persona_without_a_login_can_be_taken(monkeypatch):
+    # The LMS loader wrote C(X) = T1; T1 never logged in to X.
+    _holder_env(monkeypatch, b_holders=[None], c_holder=T1, logged_in={T1: False})
+    assert await login_link.find_other_holder(X, T2) == login_link.OtherHolder(T1, False)
+
+
+async def test_index_kept_by_the_sync_counts_as_a_login(monkeypatch):
+    _holder_env(monkeypatch, b_holders=[T1, T1], c_holder=None, logged_in={})
+    assert await login_link.find_other_holder(X, T2) == login_link.OtherHolder(T1, True)
+
+
+@pytest.mark.parametrize(
+    "db_row, cached, expected",
+    [
+        ({"ory_id": X}, None, True),
+        ({"ory_id": Y}, None, False),
+        ({"ory_id": None}, None, True),  # account not recorded: unknown never lets the account go
+        ({"ory_id": Y}, {"ory_id": X}, False),  # the shared store wins over this process's cache
+        (None, {"ory_id": X}, True),
+        (None, {"ory_id": None}, True),
+        (None, None, False),
+    ],
+)
+async def test_logged_in_to_reads_the_shared_store_first(monkeypatch, db_row, cached, expected):
+    import sys
+
+    gateway = sys.modules["clients.gateway_mcp"].gateway_mcp
+    monkeypatch.setattr(gateway, "_tokens", {T1: cached} if cached is not None else {})
+    monkeypatch.setattr("db.queries.ory_tokens.load_one_ory_token", AsyncMock(return_value=db_row))
+    assert await login_link.logged_in_to(T1, X) is expected
+
+
+def _take_env(monkeypatch, *, logged_in, claim):
+    from db.queries import identity
+    from helpers import dual_write
+
+    events = []
+
+    @contextlib.asynccontextmanager
+    async def write_lock(chat):
+        events.append(("lock", chat))
+        yield
+        events.append(("unlock", chat))
+
+    lock = MagicMock()
+    lock.__aenter__, lock.__aexit__ = AsyncMock(), AsyncMock(return_value=False)
+    monkeypatch.setattr(login_link, "chat_write_lock", write_lock)
+    monkeypatch.setattr(bot_profile, "chat_lock", AsyncMock(return_value=lock))
+    check = AsyncMock(side_effect=lambda *a: events.append(("check",)) or logged_in)
+    monkeypatch.setattr(login_link, "logged_in_to", check)
+    monkeypatch.setattr(login_link, "_write_b", AsyncMock(side_effect=lambda *a: events.append(("clear_b",) + a[1:])))
+
+    async def fake_claim(chat, account, *, take_from):
+        events.append(("claim", chat, account, take_from))
+        return claim
+
+    monkeypatch.setattr(identity, "claim_telegram_for_login_account", fake_claim)
+    dual_write._ory_cache[T1] = X
+    return events, dual_write._ory_cache
+
+
+async def test_take_clears_the_holder_index_around_the_move_under_its_lock(monkeypatch):
+    events, cache = _take_env(monkeypatch, logged_in=False, claim=("claimed", None))
+    assert await login_link.take_from_unproven_holder(T2, X, T1) == ("claimed", None)
+    assert events == [
+        ("lock", T1), ("check",), ("clear_b", T1, X), ("claim", T2, X, T1), ("clear_b", T1, X), ("unlock", T1),
+    ]
+    assert T1 not in cache
+
+
+async def test_take_rechecks_the_login_under_the_lock(monkeypatch):
+    events, cache = _take_env(monkeypatch, logged_in=True, claim=("claimed", None))
+    assert await login_link.take_from_unproven_holder(T2, X, T1) == ("held", T1)
+    assert events == [("lock", T1), ("check",), ("unlock", T1)]
+    assert cache[T1] == X
+    cache.pop(T1, None)
+
+
+@pytest.mark.parametrize(
+    "persona, moved",
+    [((True, T2), False), ((True, None), False), ((False, None), False), ((True, T1), True)],
+)
+async def test_login_drops_its_tokens_when_the_account_moved_meanwhile(monkeypatch, persona, moved):
+    # Cross-bot race: a take in the other bot is not serialized with this chat's lock.
+    import oauth_server
+
+    drop, write_b = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(login_link, "read_c_telegram", AsyncMock(return_value=persona))
+    monkeypatch.setattr(login_link, "drop_gateway_tokens", drop)
+    monkeypatch.setattr(login_link, "_write_b", write_b)
+    assert await oauth_server._account_moved_during_login(T2, X) is moved
+    if moved:
+        drop.assert_awaited_once_with(T2)
+        write_b.assert_awaited_once_with(login_link._CLEAR_B_IF, T2, X)
+    else:
+        drop.assert_not_awaited()
+        write_b.assert_not_awaited()
