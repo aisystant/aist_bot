@@ -388,46 +388,13 @@ async def twin_callback_handler(request: web.Request) -> web.Response:
     # same canonical identity, collision-safe guard mirrors identity._sync_dt_user_id_from_uuid.
     try:
         from db.queries.dt_tokens import get_dt_user_id
-        from db.connection import get_pool
-        from db.queries import bot_profile
         dt_uid = await get_dt_user_id(telegram_user_id)
         if dt_uid:
-            # WP-253 Ф12.6 фаза A: второй, более редкий T0→T1 discovery-канал
-            # (первый — identity.link_ory). RETURNING даёт зеркалу закоммиченную
-            # строку в тот же момент, когда у пользователя впервые появляется
-            # ory_id (peer-session 2026-09-17-07). Тот же per-chat_id лок и
-            # серверный updated_at, что identity.link_ory — иначе конкурирует
-            # с ним и с update_intern за порядок записи в persona.bot_profile
-            # без сериализации (cold-review этой сессии).
-            # nosec B608 — колонки из хардкодного whitelist (bot_profile.PROFILE_MIRROR_FIELDS,
-            # провалидирован regex), значения параметризованы ($1, $2), тот же паттерн, что
-            # db/sql_helpers.py.
-            dt_link_returning = (
-                "UPDATE public.users SET ory_id = $2, updated_at = (NOW() AT TIME ZONE 'utc') "  # nosec B608
-                "WHERE telegram_id = $1 AND ory_id IS NULL "
-                "AND NOT EXISTS (SELECT 1 FROM public.users u2 WHERE u2.ory_id = $2) "
-                "RETURNING telegram_id AS chat_id, ory_id, updated_at, " +
-                ', '.join(bot_profile.PROFILE_MIRROR_FIELDS)
-            )
-
-            async def _dt_link_write():
-                pool = await get_pool()
-                async with pool.acquire() as conn:
-                    return await conn.fetchrow(dt_link_returning, telegram_user_id, dt_uid)
-
-            dt_mirror_lock = await bot_profile.chat_lock(telegram_user_id) \
-                if bot_profile.mirror_enabled_for(telegram_user_id) else None
-            if dt_mirror_lock is not None:
-                async with dt_mirror_lock:
-                    returning_row = await _dt_link_write()
-                    if returning_row is not None:
-                        await bot_profile.mirror_profile_row(dict(returning_row))
-            else:
-                returning_row = await _dt_link_write()
-                if returning_row is not None:
-                    await bot_profile.mirror_profile_row(dict(returning_row))
-
-            if returning_row is not None:
+            # WP-554 F17: public.users.ory_id is written only as an index of persona (sync_login_link);
+            # the DT token's account no longer writes it directly.
+            from db.queries.login_link import sync_login_link
+            synced = await sync_login_link(telegram_user_id)
+            if synced.outcome in ("set", "replaced") and synced.ory_id == str(dt_uid):
                 logger.info(f"DT: synced ory_id={dt_uid} to users for {telegram_user_id}")
                 # WP-268 Phase 2 dual-write: dt_linked (сохранён после IDCOL1 Ф2 —
                 # downstream-дашборды могут опираться на этот event_type; account_id
@@ -1789,18 +1756,29 @@ async def ory_callback_handler(request: web.Request) -> web.Response:
         return await _account_held_elsewhere_response(telegram_user_id, holder, ory_id)
 
     # Fail-closed write order: C first (the login account owns this Telegram), then B, then tokens.
-    from db.queries.identity import OryAccountAlreadyLinked, claim_telegram_for_login_account, link_ory
+    from db.queries.identity import (
+        CLAIM_HELD, CLAIM_NO_ROW, OryAccountAlreadyLinked, claim_telegram_for_login_account, link_ory,
+    )
+    from db.queries.login_link import clear_c_of_chat
     async with _ory_link_write_lock(telegram_user_id) as lock_conn:
         try:
             previous_account = await read_b(telegram_user_id)
-            if not await claim_telegram_for_login_account(telegram_user_id, ory_id):
-                logger.info("[OryOAuth] persona has no row for the login account yet; Telegram mapping unchanged")
+            claim, claim_holder = await claim_telegram_for_login_account(telegram_user_id, ory_id)
+            if claim == CLAIM_NO_ROW:
+                # Persona does not know the login account yet; the login still wins over the account this
+                # Telegram had (e.g. from the LMS link), so that mapping goes and the index follows the login.
+                logger.info("[OryOAuth] persona has no row for the login account yet; old mapping removed")
+                await clear_c_of_chat(telegram_user_id)
         except Exception as e:
             logger.warning("[OryOAuth] Telegram mapping not written (%s); link and tokens not saved", type(e).__name__)
             return await _ory_guard_response(
                 telegram_user_id, status=503, title="Проверка временно недоступна",
                 message="Не удалось завершить вход. Попробуйте позже; привязка не изменена.",
             )
+
+        if claim == CLAIM_HELD:
+            # Another Telegram took the account after the holder check: same answer as a holder found.
+            return await _account_held_elsewhere_response(telegram_user_id, claim_holder, ory_id)
 
         # Привязываем ory_id к telegram_id (T0→T1) ДО сохранения токенов: при конфликте
         # (аккаунт Ory уже у другой строки) у проигравшей строки не остаётся чужих токенов.

@@ -12,6 +12,8 @@ access first and grants last (fail-closed): a crash between two steps leaves les
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
 import time
 from dataclasses import dataclass
@@ -28,6 +30,11 @@ logger = logging.getLogger(__name__)
 READ_SYNC_INTERVAL_S = 600
 _READ_SYNC_LIMIT = 50_000
 _last_read_sync: dict[int, float] = {}
+# The read path waits for persona at most this long; after a persona error it is skipped for a while
+# in the whole process, so an outage does not slow every get_intern down.
+READ_PERSONA_TIMEOUT_S = 1.5
+READ_BREAKER_S = 60
+_read_breaker_until = 0.0
 
 # nosec B608: the column list is the hard-coded whitelist bot_profile.PROFILE_MIRROR_FIELDS.
 _RETURNING = (
@@ -53,7 +60,7 @@ _CLEAR_B_ANY = (
 
 @dataclass(frozen=True)
 class SyncResult:
-    """outcome: unchanged | set | cleared | replaced | unknown_account | failed; ory_id: B after the sync."""
+    """outcome: unchanged | set | cleared | replaced | claimed | unknown_account | failed; ory_id: B after."""
 
     outcome: str
     ory_id: Optional[str]
@@ -128,23 +135,100 @@ async def clear_c_of_chat(chat_id: int) -> None:
     _ory_cache.pop(chat_id, None)
 
 
+async def clear_a(chat_id: int) -> None:
+    """Remove the LMS link (A) of this chat."""
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        await conn.execute(
+            "UPDATE public.users SET aisystant_id = NULL, aisystant_linked_at = NULL, "
+            "updated_at = (NOW() AT TIME ZONE 'utc') WHERE telegram_id = $1",
+            chat_id,
+        )
+
+
+async def claim_free_account(chat_id: int, account_id: str) -> bool:
+    """C: give a free account (telegram_id empty) to this chat when the chat holds no other account."""
+    from helpers.dual_write import _ory_cache
+
+    pool = await get_persona_pool()
+    async with pool.acquire() as conn:
+        result = await conn.execute(
+            "UPDATE public.ory_identity SET telegram_id = $1 WHERE account_id = $2::uuid AND telegram_id IS NULL "
+            "AND NOT EXISTS (SELECT 1 FROM public.ory_identity x WHERE x.telegram_id = $1)",
+            chat_id, account_id,
+        )
+    _ory_cache.pop(chat_id, None)
+    return str(result).endswith(" 1")
+
+
+async def token_account(chat_id: int) -> Optional[str]:
+    """The account of the Ory tokens this chat holds (proof of a login in this chat), None without one."""
+    from clients.gateway_mcp import gateway_mcp
+    from db.queries.ory_tokens import load_one_ory_token
+
+    cached = (gateway_mcp._tokens.get(chat_id) or {}).get("ory_id")
+    if cached:
+        return str(cached)
+    row = await load_one_ory_token(chat_id)
+    return str(row["ory_id"]) if row and row.get("ory_id") else None
+
+
+async def login_proof(chat_id: int) -> Optional[str]:
+    """The account this chat is linked to AND logged in with (C == account of its tokens), else None.
+
+    Only this proof lets the bot say "linked": C alone can come from the LMS link without any login.
+    Never raises (a failed check is no proof).
+    """
+    try:
+        account = await read_c_account(chat_id)
+        if account and await token_account(chat_id) == account:
+            return account
+    except Exception as exc:
+        logger.warning("[LoginLink] login proof unavailable for chat=%s (%s)", chat_id, type(exc).__name__)
+    return None
+
+
+@contextlib.asynccontextmanager
+async def chat_write_lock(chat_id: int):
+    """Cross-process lock of one chat's link writes (same key as the Ory login callback)."""
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            await conn.execute("SELECT pg_advisory_xact_lock(58, hashtext($1::text))", str(chat_id))
+            yield conn
+
+
 # ── the index sync ────────────────────────────────────────────────────────────
 
 
-async def _sync_locked(chat_id: int) -> tuple[SyncResult, Optional[int]]:
-    """One pass under the chat lock. Returns the result and a chat that blocks setting B, if any."""
+async def _bounded(awaitable, timeout: Optional[float]):
+    return await (asyncio.wait_for(awaitable, timeout) if timeout else awaitable)
+
+
+async def _sync_locked(chat_id: int, timeout: Optional[float]) -> tuple[SyncResult, Optional[int]]:
+    """One pass under the chat lock. Returns the result and a chat that blocks setting B, if any.
+
+    All reads of persona and of the token store come before the first write and are bounded by
+    `timeout`, so a timeout never lands between clearing and setting B.
+    """
     b = await read_b(chat_id)
-    c = await read_c_account(chat_id)
+    c = await _bounded(read_c_account(chat_id), timeout)
     if b == c:
         return SyncResult("unchanged", b), None
 
     cleared = False
     if b:
         # b != c and telegram_id is unique in persona, so C(b) is not this chat.
-        has_row, _telegram = await read_c_telegram(b)
-        if not has_row and c is None:
-            # Persona does not know the account yet (fresh registration): nothing proves B wrong.
-            return SyncResult("unknown_account", b), None
+        has_row, telegram = await _bounded(read_c_telegram(b), timeout)
+        if c is None and telegram is None:
+            # Nobody holds b in persona. B survives only with a login proof of b in this chat
+            # (a fresh registration whose persona row came late or has no telegram_id yet).
+            if await _bounded(token_account(chat_id), timeout) == b:
+                if not has_row:
+                    return SyncResult("unknown_account", b), None
+                if await claim_free_account(chat_id, b):
+                    logger.info("[LoginLink] persona mapping claimed by a logged-in chat=%s", chat_id)
+                    return SyncResult("claimed", b), None
         await _write_b(_CLEAR_B_IF, chat_id, b)
         cleared = True
         logger.info("[LoginLink] stale index removed for chat=%s", chat_id)
@@ -163,36 +247,60 @@ async def _sync_locked(chat_id: int) -> tuple[SyncResult, Optional[int]]:
     return SyncResult("replaced" if cleared else "set", c), None
 
 
-async def sync_login_link(chat_id: int) -> SyncResult:
+async def sync_login_link(chat_id: int, *, timeout: Optional[float] = None) -> SyncResult:
     """Make B of this chat an exact index of C. Idempotent, never reads A, never raises.
 
-    C says this chat <-> X and B is empty -> B = X. B = Y and C(Y) is not this chat -> B cleared.
+    C says this chat <-> X and B is empty -> B = X. B = Y and C(Y) is not this chat -> B cleared,
+    unless nobody holds Y and this chat is logged in as Y (then C(Y) is claimed for it).
     If another chat still holds X in B, that chat is synced first (its B is an orphan by definition).
     """
     try:
         lock = await bot_profile.chat_lock(chat_id)
         async with lock:
-            result, holder = await _sync_locked(chat_id)
+            result, holder = await _sync_locked(chat_id, timeout)
         if holder is not None and holder != chat_id:
-            await sync_login_link(holder)
+            await sync_login_link(holder, timeout=timeout)
             async with lock:
-                result, _ = await _sync_locked(chat_id)
+                result, _ = await _sync_locked(chat_id, timeout)
         return result
     except Exception as exc:
         logger.warning("[LoginLink] sync failed for chat=%s (%s)", chat_id, type(exc).__name__)
         return SyncResult("failed", None)
 
 
+def _trip_read_breaker() -> None:
+    global _read_breaker_until
+    _read_breaker_until = time.monotonic() + READ_BREAKER_S
+
+
 async def sync_login_link_on_read(chat_id: int) -> Optional[SyncResult]:
-    """The B read path: sync at most once per chat per READ_SYNC_INTERVAL_S in this process."""
+    """The B read path: at most once per chat per READ_SYNC_INTERVAL_S, bounded in time.
+
+    C is read outside the chat lock with a short timeout; only a mismatch takes the lock. A persona
+    error or timeout skips the read path in the whole process for READ_BREAKER_S.
+    """
     now = time.monotonic()
+    if now < _read_breaker_until:
+        return None
     last = _last_read_sync.get(chat_id)
     if last is not None and now - last < READ_SYNC_INTERVAL_S:
         return None
     if len(_last_read_sync) >= _READ_SYNC_LIMIT:
         _last_read_sync.clear()
     _last_read_sync[chat_id] = now
-    return await sync_login_link(chat_id)
+    try:
+        c = await asyncio.wait_for(read_c_account(chat_id), READ_PERSONA_TIMEOUT_S)
+        b = await read_b(chat_id)
+    except Exception as exc:
+        logger.warning("[LoginLink] read-path sync skipped (%s); breaker open", type(exc).__name__)
+        _trip_read_breaker()
+        return None
+    if b == c:
+        return SyncResult("unchanged", b)
+    result = await sync_login_link(chat_id, timeout=READ_PERSONA_TIMEOUT_S)
+    if result.outcome == "failed":
+        _trip_read_breaker()
+    return result
 
 
 def forget_read_sync(chat_id: int) -> None:

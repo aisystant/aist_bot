@@ -40,7 +40,7 @@ async def callback_with_guard(verdict, *, link_result=True, current_sub=SUB):
             patch("db.queries.login_link.find_other_holder", AsyncMock(return_value=None)), \
             patch("db.queries.login_link.read_b", AsyncMock(return_value=None)), \
             patch("db.queries.login_link.sync_login_link", AsyncMock()), \
-            patch("db.queries.identity.claim_telegram_for_login_account", AsyncMock(return_value=True)), \
+            patch("db.queries.identity.claim_telegram_for_login_account", AsyncMock(return_value=("claimed", None))), \
             patch("db.queries.ory_tokens.save_ory_tokens", save_tokens), \
             patch("clients.gateway_mcp.gateway_mcp", gateway), \
             patch("db.connection.get_pool", AsyncMock(side_effect=RuntimeError("test db unavailable"))), \

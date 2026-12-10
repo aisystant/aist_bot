@@ -19,12 +19,14 @@ from helpers import dual_write
 
 
 class FakeConn:
-    def __init__(self, has_row):
+    def __init__(self, has_row, holder=None):
         self.has_row = has_row
+        self.holder = holder
         self.executed = []
 
-    async def fetchval(self, _sql, _account):
-        return 1 if self.has_row else None
+    async def fetchrow(self, sql, _account):
+        assert "FOR UPDATE" in sql
+        return {"telegram_id": self.holder} if self.has_row else None
 
     async def execute(self, sql, *args):
         self.executed.append((" ".join(sql.split()), args))
@@ -34,8 +36,8 @@ class FakeConn:
         yield
 
 
-def _claim(monkeypatch, has_row):
-    conn = FakeConn(has_row)
+def _claim(monkeypatch, has_row, holder=None):
+    conn = FakeConn(has_row, holder)
 
     class Pool:
         @contextlib.asynccontextmanager
@@ -53,7 +55,7 @@ def _claim(monkeypatch, has_row):
 
 def test_login_account_takes_the_telegram_from_any_other_account(monkeypatch):
     result, executed = _claim(monkeypatch, has_row=True)
-    assert result is True
+    assert result == (identity.CLAIMED, None)
     assert [sql.split(" SET ")[1].split(" WHERE")[0] for sql, _ in executed] == ["telegram_id = NULL", "telegram_id = $1"]
     assert executed[0][1] == (777, "acc-login")
     assert executed[1][1] == (777, "acc-login")
@@ -62,8 +64,20 @@ def test_login_account_takes_the_telegram_from_any_other_account(monkeypatch):
 
 def test_no_persona_row_changes_nothing(monkeypatch):
     result, executed = _claim(monkeypatch, has_row=False)
-    assert result is False
+    assert result == (identity.CLAIM_NO_ROW, None)
     assert executed == []
+
+
+def test_account_held_by_another_telegram_is_not_taken(monkeypatch):
+    result, executed = _claim(monkeypatch, has_row=True, holder=555)
+    assert result == (identity.CLAIM_HELD, 555)
+    assert executed == []
+
+
+def test_account_already_on_this_telegram_is_claimed_again(monkeypatch):
+    result, executed = _claim(monkeypatch, has_row=True, holder=777)
+    assert result == (identity.CLAIMED, None)
+    assert len(executed) == 2
 
 
 def test_lms_link_fills_only_an_empty_mapping():
