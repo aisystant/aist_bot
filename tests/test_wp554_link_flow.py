@@ -37,9 +37,10 @@ def _norm(sql: str) -> str:
 class FakeDB:
     """Bot users (B, A) and persona rows (C) with an ordered statement log."""
 
-    def __init__(self, users=None, persona=None, persona_down=False):
+    def __init__(self, users=None, persona=None, persona_down=False, lms_of=None):
         self.users = {chat: dict(row) for chat, row in (users or {}).items()}
         self.persona = dict(persona or {})  # account -> telegram_id
+        self.lms_of = dict(lms_of or {})  # account -> LMS user id from the persona traits
         self.persona_down = persona_down
         self.log = []
 
@@ -84,6 +85,11 @@ class FakeDB:
                 self.users[chat]["ory"] = None
                 return self._row(chat)
             return None
+        if sql.startswith("SELECT aisystant_id FROM public.users WHERE telegram_id"):
+            return self.users.get(args[0], {}).get("lms")
+        if sql.startswith("UPDATE public.users SET aisystant_id = $2"):
+            self.users[args[0]]["lms"] = args[1]
+            return "UPDATE 1"
         if "SET aisystant_id = NULL" in sql:
             self.users[args[0]]["lms"] = None
             return "UPDATE 1"
@@ -95,6 +101,8 @@ class FakeDB:
         self.log.append(("persona", sql, args))
         if self.persona_down:
             raise ConnectionError("persona down")
+        if sql.startswith("SELECT COALESCE(traits->>'aisystant_suser_id'"):
+            return self.lms_of.get(args[0])
         if sql.startswith("SELECT account_id::text FROM public.ory_identity WHERE telegram_id"):
             return next((a for a, t in self.persona.items() if t == args[0]), None)
         if sql.startswith("SELECT telegram_id FROM public.ory_identity WHERE account_id"):
@@ -302,14 +310,17 @@ async def test_link_with_login_proof_sends_one_message_with_keyboard(monkeypatch
 async def test_link_with_mapping_but_no_login_asks_to_log_in(monkeypatch):
     # H4: persona maps the chat (e.g. from the LMS link), but nobody logged in here: not "linked".
     message = _message()
-    login = _no_login_account(monkeypatch, None, None)
+    _no_login_account(monkeypatch, None, None)
     monkeypatch.setattr(link, "resolve_ory_id_from_chat", AsyncMock(return_value=X))
     monkeypatch.setattr("helpers.dual_write.get_email_from_ory_id", AsyncMock(return_value="anna@example.org"))
     await link.cmd_link(message)
     message.answer.assert_awaited_once()
     text = message.answer.await_args.args[0]
     assert "a***@example.org" in text and "привязан" not in text.lower()
-    assert message.answer.await_args.kwargs["reply_markup"] is login
+    assert _buttons(message.answer.await_args.kwargs["reply_markup"]) == [
+        (link.CONFIRM_FOUND_BUTTON_TEXT, LOGIN_URL, None),
+        (link.OTHER_ACCOUNT_BUTTON_TEXT, None, "link_other"),
+    ]
 
 
 def _no_login_account(monkeypatch, lms_id, email):
@@ -317,35 +328,93 @@ def _no_login_account(monkeypatch, lms_id, email):
     monkeypatch.setattr(login_link, "login_proof", AsyncMock(return_value=None))
     monkeypatch.setattr(link, "resolve_ory_id_from_chat", AsyncMock(return_value=None))
     monkeypatch.setattr(link.aisystant, "find_user_by_tg", AsyncMock(return_value=lms_id))
-    monkeypatch.setattr(link, "save_aisystant_link", AsyncMock())
     monkeypatch.setattr(link, "_migrate_workshop_payments", AsyncMock())
     monkeypatch.setattr(link, "get_lms_account_email", AsyncMock(return_value=email))
-    login = MagicMock(name="login keyboard")
-    monkeypatch.setattr(link, "login_keyboard", AsyncMock(return_value=login))
-    return login
+    monkeypatch.setattr(link, "login_url", AsyncMock(return_value=LOGIN_URL))
 
 
-async def test_link_found_in_lms_asks_to_log_in_and_never_says_linked(monkeypatch):
+LOGIN_URL = "https://login.example.org/auth"
+
+
+def _buttons(markup):
+    return [(b.text, b.url, b.callback_data) for row in markup.inline_keyboard for b in row]
+
+
+
+async def test_link_found_in_lms_asks_is_it_yours_and_writes_nothing(monkeypatch):
+    # Pilot 10.12: offer the found account; "yes" is one button to the login, "no" asks for another one.
     message = _message()
-    login = _no_login_account(monkeypatch, "lms-1", "anna@example.org")
+    _no_login_account(monkeypatch, "lms-1", "anna@example.org")
     await link.cmd_link(message)
     message.answer.assert_awaited_once()
     text = message.answer.await_args.args[0]
     assert "a***@example.org" in text and "anna@" not in text
-    assert "Войди" in text
+    assert "Это твой аккаунт?" in text
     assert "привязан" not in text.lower()
-    assert message.answer.await_args.kwargs["reply_markup"] is login
-    link.save_aisystant_link.assert_awaited_once_with(T1, "lms-1")
+    assert _buttons(message.answer.await_args.kwargs["reply_markup"]) == [
+        (link.CONFIRM_FOUND_BUTTON_TEXT, LOGIN_URL, None),
+        (link.OTHER_ACCOUNT_BUTTON_TEXT, None, "link_other"),
+    ]
+    link._migrate_workshop_payments.assert_not_awaited()
 
 
 async def test_link_unknown_to_lms_sends_one_login_message(monkeypatch):
     message = _message()
-    login = _no_login_account(monkeypatch, None, None)
+    _no_login_account(monkeypatch, None, None)
     await link.cmd_link(message)
     message.answer.assert_awaited_once()
     assert "Войди в аккаунт Aisystant или зарегистрируйся" in message.answer.await_args.args[0]
-    assert message.answer.await_args.kwargs["reply_markup"] is login
-    link.save_aisystant_link.assert_not_awaited()
+    assert _buttons(message.answer.await_args.kwargs["reply_markup"]) == [(link.LOGIN_BUTTON_TEXT, LOGIN_URL, None)]
+
+
+async def test_other_account_turns_the_question_into_a_login_request(monkeypatch):
+    callback = MagicMock()
+    callback.from_user.id = T1
+    callback.answer = AsyncMock()
+    callback.message.edit_text = AsyncMock()
+    login = MagicMock(name="login keyboard")
+    monkeypatch.setattr(link, "login_keyboard", AsyncMock(return_value=login))
+    await link.callback_link_other(callback)
+    callback.message.edit_text.assert_awaited_once_with(link.OTHER_ACCOUNT_TEXT, reply_markup=login)
+
+
+async def test_link_login_always_asks_for_the_password(monkeypatch):
+    # A browser session of another account must not pick the account silently.
+    from clients import ory_oauth as ory_module
+
+    monkeypatch.setattr("db.queries.oauth_states.save_oauth_state", AsyncMock())
+    monkeypatch.setattr("config.ORY_CLIENT_ID", "client")
+    url = await link.login_url(T1)
+    assert "prompt=login" in url
+    plain, _state = await ory_module.ory_oauth.get_authorization_url(T1)
+    assert "prompt=" not in plain
+
+
+@pytest.mark.parametrize("lms_before, lms_of_login, outcome, lms_after", [
+    ("lms-gmail", {X: "lms-school"}, "set", "lms-school"),
+    ("lms-school", {X: "lms-school"}, "kept", "lms-school"),
+    ("lms-gmail", {}, "cleared", None),
+    (None, {}, "kept", None),
+])
+async def test_lms_link_follows_the_login_account(db, lms_before, lms_of_login, outcome, lms_after):
+    fake = db(users={T1: {"lms": lms_before}}, lms_of=lms_of_login)
+    assert await login_link.a_follows_login(T1, X) == (outcome, lms_after)
+    assert fake.users[T1]["lms"] == lms_after
+
+
+async def test_lms_link_kept_when_persona_is_down(db, monkeypatch):
+    fake = db(users={T1: {"lms": "lms-gmail"}}, persona_down=True)
+    monkeypatch.setattr(link, "_migrate_workshop_payments", AsyncMock())
+    await link.lms_link_follows_login(T1, X)
+    assert fake.users[T1]["lms"] == "lms-gmail"
+    link._migrate_workshop_payments.assert_not_awaited()
+
+
+async def test_new_lms_link_after_login_moves_workshop_payments(db, monkeypatch):
+    db(users={T1: {"lms": "lms-gmail"}}, lms_of={X: "lms-school"})
+    monkeypatch.setattr(link, "_migrate_workshop_payments", AsyncMock())
+    await link.lms_link_follows_login(T1, X)
+    link._migrate_workshop_payments.assert_awaited_once_with(T1, "lms-school")
 
 
 def test_mask_email_keeps_first_letter_and_domain():
@@ -564,7 +633,9 @@ async def _login(monkeypatch, *, holder, claim=("claimed", None), superseded=(),
     create.return_value = (_REQUEST, list(superseded))
     clear_c, claim_mock = AsyncMock(), AsyncMock(return_value=claim)
     take = AsyncMock(return_value=claim, side_effect=take_error)
-    with patch.object(oauth_server.ory_oauth, "validate_state", AsyncMock(return_value=T2)), \
+    follow = AsyncMock()
+    with patch("handlers.link.lms_link_follows_login", follow), \
+            patch.object(oauth_server.ory_oauth, "validate_state", AsyncMock(return_value=T2)), \
             patch.object(oauth_server.ory_oauth, "exchange_code", AsyncMock(return_value={"access_token": "a"})), \
             patch.object(oauth_server.ory_oauth, "get_userinfo", AsyncMock(return_value={"sub": X, "email": "me@example.org"})), \
             patch("db.queries.login_link.find_other_holder", AsyncMock(return_value=holder)), \
@@ -583,7 +654,7 @@ async def _login(monkeypatch, *, holder, claim=("claimed", None), superseded=(),
             patch.object(oauth_server, "_bot_instance", bot):
         response = await oauth_server.ory_callback_handler(request)
     return SimpleNamespace(response=response, bot=bot, create=create, link_ory=link_ory,
-                           save_tokens=save_tokens, clear_c=clear_c, take=take, claim=claim_mock)
+                           save_tokens=save_tokens, clear_c=clear_c, take=take, claim=claim_mock, follow=follow)
 
 
 async def test_login_without_persona_row_drops_the_lms_mapping_of_this_chat(monkeypatch, queue):
@@ -593,6 +664,7 @@ async def test_login_without_persona_row_drops_the_lms_mapping_of_this_chat(monk
     result.clear_c.assert_awaited_once_with(T2)
     result.link_ory.assert_awaited_once()
     result.save_tokens.assert_awaited_once()
+    result.follow.assert_awaited_once_with(T2, X)
 
 
 async def test_failed_login_without_persona_row_keeps_old_mapping(monkeypatch, queue):
@@ -603,6 +675,7 @@ async def test_failed_login_without_persona_row_keeps_old_mapping(monkeypatch, q
     assert result.response.status == 409
     result.clear_c.assert_not_awaited()
     result.save_tokens.assert_not_awaited()
+    result.follow.assert_not_awaited()
 
 
 async def test_late_holder_found_by_the_claim_gets_the_holder_answer(monkeypatch, queue):

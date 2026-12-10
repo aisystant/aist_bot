@@ -4,12 +4,14 @@
 Команды:
 - /link — показать привязанный аккаунт или попросить войти (кнопка «🔗 Привязать»)
 - callback link_check — то же для старых сообщений с кнопкой «Проверить»
+- callback link_other — «Нет, другой аккаунт»: вход без подсказки найденного аккаунта
 - /unlink — отвязать аккаунт
 
 WP-554 F17: the account a Telegram belongs to is persona.ory_identity.telegram_id (C). /link never says
 "linked" before an Ory login: with C it shows the account in one message, without C it asks to log in
-(the LMS lookup may only name the found account, masked). The login itself (oauth_server) sends one final
-"linked" message with the reply keyboard, then consent / next steps when they apply.
+(the LMS lookup may only name the found account, masked, and ask "is it yours?": "yes" opens the login,
+"no" asks to log in to another account). Nothing is linked before the login. The login itself (oauth_server)
+sends one final "linked" message with the reply keyboard, then consent / next steps when they apply.
 """
 
 import logging
@@ -28,7 +30,6 @@ from db.queries import get_intern
 from db.queries.aisystant import (
     get_aisystant_id,
     get_lms_account_email,
-    save_aisystant_link,
     remove_aisystant_link,
 )
 from db.queries.consent import get_consent_grant
@@ -41,6 +42,12 @@ logger = logging.getLogger(__name__)
 link_router = Router(name="link")
 
 LOGIN_BUTTON_TEXT = "🔑 Войти в Aisystant"
+CONFIRM_FOUND_BUTTON_TEXT = "✅ Да, это мой"
+OTHER_ACCOUNT_BUTTON_TEXT = "🔄 Нет, другой аккаунт"
+OTHER_ACCOUNT_TEXT = (
+    "🔑 Войди в свой аккаунт Aisystant: на странице входа введи его почту и пароль. "
+    "Если аккаунта ещё нет — там же можно зарегистрироваться."
+)
 LOGIN_UNAVAILABLE_TEXT = "\n\nВход сейчас недоступен — попробуй /link чуть позже."
 CONSENT_OFFER_TEXT = (
     "📊 <b>Хочешь, чтобы платформа считала твою ступень мастерства?</b>\n\n"
@@ -81,7 +88,7 @@ async def login_url(chat_id: int) -> str | None:
     try:
         from clients.ory_oauth import ory_oauth
 
-        auth_url, _state = await ory_oauth.get_authorization_url(chat_id)
+        auth_url, _state = await ory_oauth.get_authorization_url(chat_id, force_login=True)
     except Exception as exc:
         logger.warning("[Link] login link not built for chat=%s (%s)", chat_id, type(exc).__name__)
         return None
@@ -113,7 +120,7 @@ async def tier_reply_keyboard(bot, chat_id: int, lang: str):
 
 
 async def _lms_hint(chat_id: int) -> str | None:
-    """Look the chat up in the LMS and keep the LMS link (A; C only when empty on both sides).
+    """Look the chat up in the LMS; nothing is written (the login decides the account, a_follows_login).
 
     Returns the masked e-mail of the found account, "" when found without a known e-mail, None when the
     LMS does not know this Telegram (or is down).
@@ -125,21 +132,24 @@ async def _lms_hint(chat_id: int) -> str | None:
         return None
     if not aisystant_id:
         return None
-    try:
-        await save_aisystant_link(chat_id, aisystant_id)
-    except Exception as exc:
-        logger.error("[Link] LMS link not saved for %s: %s", chat_id, exc)
-    await _migrate_workshop_payments(chat_id, aisystant_id)
     email = await get_lms_account_email(aisystant_id)
     return mask_email(email) if email else ""
 
 
 def _login_text(hint: str | None) -> str:
     if hint:
-        return f"🔑 Нашёл в LMS аккаунт {hint}. Войди в него, чтобы подтвердить привязку."
+        return f"🔎 В Aisystant твой Telegram записан за аккаунтом {hint}. Это твой аккаунт?"
     if hint == "":
-        return "🔑 Нашёл твой аккаунт в LMS. Войди в него, чтобы подтвердить привязку."
+        return "🔎 В Aisystant есть аккаунт, за которым записан твой Telegram. Это твой аккаунт?"
     return "🔑 Войди в аккаунт Aisystant или зарегистрируйся — так бот узнает, какой аккаунт твой."
+
+
+def _confirm_found_keyboard(url: str) -> InlineKeyboardMarkup:
+    """"Yes" opens the login (the password confirms the account); "no" asks for another account."""
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=CONFIRM_FOUND_BUTTON_TEXT, url=url)],
+        [InlineKeyboardButton(text=OTHER_ACCOUNT_BUTTON_TEXT, callback_data="link_other")],
+    ])
 
 
 @dataclass(frozen=True)
@@ -171,8 +181,14 @@ async def build_link_screen(chat_id: int) -> LinkScreen:
         email = await get_email_from_ory_id(account_id) if account_id else None
         if email:
             hint = mask_email(email)
-    keyboard = await login_keyboard(chat_id)
-    return LinkScreen(False, _login_text(hint) + ("" if keyboard else LOGIN_UNAVAILABLE_TEXT), keyboard)
+    url = await login_url(chat_id)
+    if not url:
+        return LinkScreen(False, _login_text(None) + LOGIN_UNAVAILABLE_TEXT, None)
+    if hint is None:
+        keyboard = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=LOGIN_BUTTON_TEXT, url=url)]])
+    else:
+        keyboard = _confirm_found_keyboard(url)
+    return LinkScreen(False, _login_text(hint), keyboard)
 
 
 async def send_link_screen(message: Message, chat_id: int, lang: str) -> None:
@@ -200,6 +216,16 @@ async def callback_link_check(callback: CallbackQuery):
     intern = await get_intern(chat_id)
     await callback.answer()
     await send_link_screen(callback.message, chat_id, _lang(intern))
+
+
+@link_router.callback_query(F.data == "link_other")
+async def callback_link_other(callback: CallbackQuery):
+    """«Нет, другой аккаунт»: the same message turns into a plain login request."""
+    chat_id = callback.from_user.id
+    await callback.answer()
+    keyboard = await login_keyboard(chat_id)
+    text = OTHER_ACCOUNT_TEXT if keyboard else OTHER_ACCOUNT_TEXT + LOGIN_UNAVAILABLE_TEXT
+    await callback.message.edit_text(text, reply_markup=keyboard)
 
 
 async def _has_any_link(chat_id: int, intern) -> bool:
@@ -288,6 +314,20 @@ async def send_login_success(bot, chat_id: int, account_id: str, display: str, f
                 InlineKeyboardButton(text="📊 Согласие на трекинг", callback_data="consent_from_onboarding"),
             ]]),
         )
+
+
+async def lms_link_follows_login(chat_id: int, account_id: str) -> None:
+    """After a login: the LMS link (A) follows the login account; a failure keeps A and is logged."""
+    from db.queries.login_link import A_SET, a_follows_login
+
+    try:
+        outcome, lms_id = await a_follows_login(chat_id, account_id)
+    except Exception as exc:
+        logger.warning("[Link] LMS link not aligned with the login for chat=%s (%s)", chat_id, type(exc).__name__)
+        return
+    logger.info("[Link] LMS link after login: %s (chat=%s)", outcome, chat_id)
+    if outcome == A_SET:
+        await _migrate_workshop_payments(chat_id, lms_id)
 
 
 async def _migrate_workshop_payments(chat_id: int, aisystant_id: str):

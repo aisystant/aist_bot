@@ -55,8 +55,12 @@ class OryOAuthClient:
         self.client_secret = ORY_CLIENT_SECRET
         self.redirect_uri = ORY_REDIRECT_URI
 
-    async def get_authorization_url(self, telegram_user_id: int) -> Tuple[str, str]:
-        """Генерирует URL для авторизации через Ory."""
+    async def get_authorization_url(self, telegram_user_id: int, force_login: bool = False) -> Tuple[str, str]:
+        """Генерирует URL для авторизации через Ory.
+
+        force_login asks for the password even when the browser still has an Ory session: linking a
+        Telegram must not silently pick whichever account that browser session belongs to (WP-554 F17).
+        """
         state = secrets.token_urlsafe(32)
 
         from db.queries.oauth_states import save_oauth_state
@@ -69,6 +73,8 @@ class OryOAuthClient:
             "scope": " ".join(ORY_SCOPES),
             "state": state,
         }
+        if force_login:
+            params["prompt"] = "login"
 
         url = f"{ORY_AUTHORIZE_URL}?{urlencode(params)}"
         return url, state
