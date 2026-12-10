@@ -781,7 +781,7 @@ async def on_consent_link_now(callback: CallbackQuery):
     existing = await get_aisystant_id(chat_id)
     if existing:
         await callback.message.edit_text(
-            "✅ Аккаунт Aisystant уже привязан. Проверяю синхронизацию…",
+            "🔍 Аккаунт Aisystant найден. Проверяю вход…",
             parse_mode="HTML",
         )
     else:

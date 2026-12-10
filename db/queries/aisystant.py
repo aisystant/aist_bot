@@ -19,23 +19,6 @@ from helpers.dual_write import post_event
 logger = get_logger(__name__)
 
 
-async def get_known_account_email(chat_id: int) -> str | None:
-    """E-mail of the person's platform account (persona.ory_identity), None while the platform does not know them.
-
-    Shown when the bot says which Aisystant account it linked by Telegram (WP-554 F17).
-    """
-    try:
-        pool = await get_persona_pool()
-        async with pool.acquire() as conn:
-            email = await conn.fetchval(
-                "SELECT email FROM public.ory_identity WHERE telegram_id = $1", chat_id
-            )
-    except Exception as e:
-        logger.warning("[Aisystant] account e-mail read failed: %s", type(e).__name__)
-        return None
-    return email.strip() if email else None
-
-
 async def get_lms_account_email(aisystant_id: str) -> str | None:
     """E-mail of the platform account the LMS id belongs to; None when unknown (WP-554 F17, /link hint)."""
     try:

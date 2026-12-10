@@ -13,6 +13,7 @@ WP-554 F17: the account a Telegram belongs to is persona.ory_identity.telegram_i
 """
 
 import logging
+from dataclasses import dataclass
 
 from aiogram import Router, F
 from aiogram.types import (
@@ -41,7 +42,6 @@ link_router = Router(name="link")
 
 LOGIN_BUTTON_TEXT = "🔑 Войти в Aisystant"
 LOGIN_UNAVAILABLE_TEXT = "\n\nВход сейчас недоступен — попробуй /link чуть позже."
-LINKED_FALLBACK_TEXT = "✅ <b>Привязан аккаунт Aisystant.</b>\nНе твой? /unlink"
 CONSENT_OFFER_TEXT = (
     "📊 <b>Хочешь, чтобы платформа считала твою ступень мастерства?</b>\n\n"
     "Для этого нужно одно действие — согласие на трекинг развития."
@@ -71,12 +71,12 @@ def mask_email(email: str) -> str:
     return f"{local[0]}***@{domain}"
 
 
-async def login_keyboard(chat_id: int) -> InlineKeyboardMarkup | None:
-    """The Ory login button for this chat; None when the login link cannot be built."""
+async def login_url(chat_id: int) -> str | None:
+    """The Ory login link for this chat; None when it cannot be built."""
     from config import ORY_CLIENT_ID
 
     if not ORY_CLIENT_ID:
-        logger.warning("[Link] ORY_CLIENT_ID is empty, no login button (chat=%s)", chat_id)
+        logger.warning("[Link] ORY_CLIENT_ID is empty, no login link (chat=%s)", chat_id)
         return None
     try:
         from clients.ory_oauth import ory_oauth
@@ -85,7 +85,15 @@ async def login_keyboard(chat_id: int) -> InlineKeyboardMarkup | None:
     except Exception as exc:
         logger.warning("[Link] login link not built for chat=%s (%s)", chat_id, type(exc).__name__)
         return None
-    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=LOGIN_BUTTON_TEXT, url=auth_url)]])
+    return auth_url
+
+
+async def login_keyboard(chat_id: int) -> InlineKeyboardMarkup | None:
+    """The Ory login button for this chat; None when the login link cannot be built."""
+    url = await login_url(chat_id)
+    if not url:
+        return None
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=LOGIN_BUTTON_TEXT, url=url)]])
 
 
 async def tier_reply_keyboard(bot, chat_id: int, lang: str):
@@ -134,24 +142,47 @@ def _login_text(hint: str | None) -> str:
     return "🔑 Войди в аккаунт Aisystant или зарегистрируйся — так бот узнает, какой аккаунт твой."
 
 
-async def send_link_screen(message: Message, chat_id: int, lang: str) -> None:
-    """Exactly one message: the linked account (with the reply keyboard) or the login request."""
-    from helpers.dual_write import _ory_cache
+@dataclass(frozen=True)
+class LinkScreen:
+    """linked: the chat is logged in with its account (login proof); text; login button when not linked."""
+
+    linked: bool
+    text: str
+    login_markup: InlineKeyboardMarkup | None
+
+
+async def build_link_screen(chat_id: int) -> LinkScreen:
+    """The one /link screen. "Linked" only with a login proof; otherwise the login request with a hint.
+
+    A Telegram mapping without a login in this chat (e.g. filled from the LMS link) is not shown as
+    linked: the person sees which account was found (masked) and logs in to confirm it.
+    """
+    from handlers.onboarding import _linked_account_text
+    from helpers.dual_write import _ory_cache, get_email_from_ory_id
 
     _ory_cache.pop(chat_id, None)
-    account_id = await resolve_ory_id_from_chat(chat_id)
-    if account_id:
-        from handlers.onboarding import _linked_account_text
-
-        text = await _linked_account_text(chat_id) or LINKED_FALLBACK_TEXT
-        keyboard = await tier_reply_keyboard(message.bot, chat_id, lang)
-        await message.answer(text, parse_mode="HTML", reply_markup=keyboard)
-        return
+    linked_text = await _linked_account_text(chat_id)
+    if linked_text:
+        return LinkScreen(True, linked_text, None)
 
     hint = await _lms_hint(chat_id)
+    if hint is None:
+        account_id = await resolve_ory_id_from_chat(chat_id)
+        email = await get_email_from_ory_id(account_id) if account_id else None
+        if email:
+            hint = mask_email(email)
     keyboard = await login_keyboard(chat_id)
-    text = _login_text(hint) + ("" if keyboard else LOGIN_UNAVAILABLE_TEXT)
-    await message.answer(text, parse_mode="HTML", reply_markup=keyboard)
+    return LinkScreen(False, _login_text(hint) + ("" if keyboard else LOGIN_UNAVAILABLE_TEXT), keyboard)
+
+
+async def send_link_screen(message: Message, chat_id: int, lang: str) -> None:
+    """Exactly one message: the linked account (with the reply keyboard) or the login request."""
+    screen = await build_link_screen(chat_id)
+    if screen.linked:
+        keyboard = await tier_reply_keyboard(message.bot, chat_id, lang)
+        await message.answer(screen.text, parse_mode="HTML", reply_markup=keyboard)
+        return
+    await message.answer(screen.text, parse_mode="HTML", reply_markup=screen.login_markup)
 
 
 @link_router.message(Command("link"))
