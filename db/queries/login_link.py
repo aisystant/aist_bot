@@ -162,15 +162,24 @@ async def claim_free_account(chat_id: int, account_id: str) -> bool:
 
 
 async def token_account(chat_id: int) -> Optional[str]:
-    """The account of the Ory tokens this chat holds (proof of a login in this chat), None without one."""
+    """The account of the Ory tokens this chat holds (proof of a login in this chat), None without tokens.
+
+    Token rows written before the account was recorded with them have ory_id NULL (save_ory_tokens keeps
+    an old value with COALESCE). Such a row still proves a login in this chat; its account is the one the
+    login wrote to users.ory_id (B) of the same chat.
+    """
     from clients.gateway_mcp import gateway_mcp
     from db.queries.ory_tokens import load_one_ory_token
 
-    cached = (gateway_mcp._tokens.get(chat_id) or {}).get("ory_id")
-    if cached:
-        return str(cached)
-    row = await load_one_ory_token(chat_id)
-    return str(row["ory_id"]) if row and row.get("ory_id") else None
+    cached = gateway_mcp._tokens.get(chat_id)
+    if cached and cached.get("ory_id"):
+        return str(cached["ory_id"])
+    row = await load_one_ory_token(chat_id)  # only rows with a non-empty refresh token
+    if row and row.get("ory_id"):
+        return str(row["ory_id"])
+    if row or cached:
+        return await read_b(chat_id)
+    return None
 
 
 async def login_proof(chat_id: int) -> Optional[str]:
@@ -268,9 +277,11 @@ async def sync_login_link(chat_id: int, *, timeout: Optional[float] = None) -> S
         return SyncResult("failed", None)
 
 
-def _trip_read_breaker() -> None:
+def _read_sync_failed(chat_id: int) -> None:
+    """Open the breaker; the chat is retried when it closes (READ_BREAKER_S), not after the full interval."""
     global _read_breaker_until
     _read_breaker_until = time.monotonic() + READ_BREAKER_S
+    _last_read_sync.pop(chat_id, None)
 
 
 async def sync_login_link_on_read(chat_id: int) -> Optional[SyncResult]:
@@ -293,13 +304,13 @@ async def sync_login_link_on_read(chat_id: int) -> Optional[SyncResult]:
         b = await read_b(chat_id)
     except Exception as exc:
         logger.warning("[LoginLink] read-path sync skipped (%s); breaker open", type(exc).__name__)
-        _trip_read_breaker()
+        _read_sync_failed(chat_id)
         return None
     if b == c:
         return SyncResult("unchanged", b)
     result = await sync_login_link(chat_id, timeout=READ_PERSONA_TIMEOUT_S)
     if result.outcome == "failed":
-        _trip_read_breaker()
+        _read_sync_failed(chat_id)
     return result
 
 

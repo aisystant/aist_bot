@@ -472,6 +472,57 @@ async def test_get_intern_returns_promptly_when_persona_hangs(db, monkeypatch):
     assert intern["dt_user_id"] == Y
 
 
+async def test_failed_read_sync_retries_after_the_breaker(db, monkeypatch):
+    # R3
+    import asyncio
+
+    db(users={T1: {"ory": Y}}, persona={Y: T2})
+
+    async def hanging(_chat):
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(login_link, "read_c_account", hanging)
+    monkeypatch.setattr(login_link, "READ_PERSONA_TIMEOUT_S", 0.05)
+    assert await login_link.sync_login_link_on_read(T1) is None
+    assert T1 not in login_link._last_read_sync
+    assert login_link._read_breaker_until > 0
+
+
+async def test_token_without_account_proves_login_of_the_index(monkeypatch):
+    # R1: old token rows have ory_id NULL; they prove a login for this chat's users.ory_id.
+    from clients.gateway_mcp import gateway_mcp
+    from db.queries import ory_tokens
+
+    monkeypatch.setattr(gateway_mcp, "_tokens", {})
+    monkeypatch.setattr(ory_tokens, "load_one_ory_token", AsyncMock(return_value={"chat_id": T1, "ory_id": None}))
+    monkeypatch.setattr(login_link, "read_b", AsyncMock(return_value=X))
+    monkeypatch.setattr(login_link, "read_c_account", AsyncMock(return_value=X))
+    assert await login_link.token_account(T1) == X
+    assert await login_link.login_proof(T1) == X
+    monkeypatch.setattr(login_link, "read_c_account", AsyncMock(return_value=Y))
+    assert await login_link.login_proof(T1) is None  # B != C: no proof
+
+
+async def test_no_tokens_is_no_login_proof(monkeypatch):
+    from clients.gateway_mcp import gateway_mcp
+    from db.queries import ory_tokens
+
+    monkeypatch.setattr(gateway_mcp, "_tokens", {})
+    monkeypatch.setattr(ory_tokens, "load_one_ory_token", AsyncMock(return_value=None))
+    read_b = AsyncMock(return_value=X)
+    monkeypatch.setattr(login_link, "read_b", read_b)
+    assert await login_link.token_account(T1) is None
+    read_b.assert_not_awaited()
+
+
+async def test_recorded_token_account_wins_over_the_index(monkeypatch):
+    from clients.gateway_mcp import gateway_mcp
+
+    monkeypatch.setattr(gateway_mcp, "_tokens", {T1: {"access_token": "a", "ory_id": Y}})
+    monkeypatch.setattr(login_link, "read_b", AsyncMock(return_value=X))
+    assert await login_link.token_account(T1) == Y
+
+
 # ── transfer ──────────────────────────────────────────────────────────────────
 
 
@@ -502,12 +553,12 @@ async def _locked(_chat_id):
     yield MagicMock(fetchval=AsyncMock(return_value=X))
 
 
-async def _login(monkeypatch, *, holder, claim=("claimed", None), superseded=()):
+async def _login(monkeypatch, *, holder, claim=("claimed", None), superseded=(), link_error=None):
     import oauth_server
 
     request = MagicMock()
     request.query = {"code": "c", "state": "s"}
-    link_ory, save_tokens, create = AsyncMock(return_value=True), AsyncMock(), AsyncMock()
+    link_ory, save_tokens, create = AsyncMock(return_value=True, side_effect=link_error), AsyncMock(), AsyncMock()
     bot = MagicMock()
     bot.send_message = AsyncMock()
     create.return_value = (_REQUEST, list(superseded))
@@ -540,6 +591,16 @@ async def test_login_without_persona_row_drops_the_lms_mapping_of_this_chat(monk
     result.clear_c.assert_awaited_once_with(T2)
     result.link_ory.assert_awaited_once()
     result.save_tokens.assert_awaited_once()
+
+
+async def test_failed_login_without_persona_row_keeps_old_mapping(monkeypatch, queue):
+    # R2: the old mapping goes only after the link succeeded.
+    from db.queries.identity import OryAccountAlreadyLinked
+
+    result = await _login(monkeypatch, holder=None, claim=("no_row", None), link_error=OryAccountAlreadyLinked(T2))
+    assert result.response.status == 409
+    result.clear_c.assert_not_awaited()
+    result.save_tokens.assert_not_awaited()
 
 
 async def test_late_holder_found_by_the_claim_gets_the_holder_answer(monkeypatch, queue):
@@ -737,20 +798,29 @@ def test_decide_is_atomic_and_bound_to_the_holder():
 
 
 def test_audit_counts_each_class():
-    b = {1: "a", 2: "b", 3: "c", 5: "z", 6: "q"}
+    b = {1: "a", 2: "b", 3: "c", 5: "z", 6: "q", 7: "r", 8: "s"}
     c = {1: "a", 4: "d", 5: "e", 9: "b"}
-    counts = classify(b, c, persona_accounts={"a", "b", "c", "z"})
-    # 1 consistent; 2 (C(b)=9), 3 (C(c) empty), 5 (C(z) empty) stale; 6 persona row missing
-    assert (counts.consistent, counts.stale, counts.stale_unknown_account) == (1, 3, 1)
+    tokens = {6: "q", 7: None, 8: "other"}
+    counts = classify(b, c, persona_accounts={"a", "b", "c", "z"}, token_by_chat=tokens)
+    # 1 consistent; 2 (C(b)=9), 3 (C(c) empty), 5 (C(z) empty) stale
+    assert (counts.consistent, counts.stale) == (1, 3)
+    # persona has no row for q, r, s: 6 and 7 have a login proof (7 via an unrecorded token account), 8 not
+    assert (counts.unknown_with_proof, counts.unknown_without_proof) == (2, 1)
     # 4 and 9 have C but no B; 5 has C=e but B=z
     assert (counts.unfinished, counts.conflict) == (2, 1)
     assert counts.failed
 
 
-def test_audit_passes_on_consistent_data_with_unfinished_rows():
-    counts = classify({1: "a"}, {1: "a", 2: "b"}, persona_accounts={"a", "b"})
-    assert (counts.consistent, counts.stale, counts.unfinished, counts.conflict) == (1, 0, 1, 0)
+def test_audit_passes_with_proven_unknown_accounts_and_unfinished_rows():
+    counts = classify({1: "a", 2: "q"}, {1: "a", 3: "b"}, persona_accounts={"a", "b"}, token_by_chat={2: "q"})
+    assert (counts.consistent, counts.stale, counts.unknown_with_proof, counts.unknown_without_proof) == (1, 0, 1, 0)
+    assert (counts.unfinished, counts.conflict) == (1, 0)
     assert not counts.failed
+
+
+def test_audit_fails_on_an_unproven_unknown_account():
+    counts = classify({2: "q"}, {}, persona_accounts=set(), token_by_chat={})
+    assert counts.unknown_without_proof == 1 and counts.failed
 
 
 # ── other "linked" screens and writers ────────────────────────────────────────

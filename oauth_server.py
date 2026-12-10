@@ -1764,11 +1764,6 @@ async def ory_callback_handler(request: web.Request) -> web.Response:
         try:
             previous_account = await read_b(telegram_user_id)
             claim, claim_holder = await claim_telegram_for_login_account(telegram_user_id, ory_id)
-            if claim == CLAIM_NO_ROW:
-                # Persona does not know the login account yet; the login still wins over the account this
-                # Telegram had (e.g. from the LMS link), so that mapping goes and the index follows the login.
-                logger.info("[OryOAuth] persona has no row for the login account yet; old mapping removed")
-                await clear_c_of_chat(telegram_user_id)
         except Exception as e:
             logger.warning("[OryOAuth] Telegram mapping not written (%s); link and tokens not saved", type(e).__name__)
             return await _ory_guard_response(
@@ -1805,6 +1800,19 @@ async def ory_callback_handler(request: web.Request) -> web.Response:
                 telegram_user_id, status=409, title="Не удалось привязать аккаунт",
                 message="Привязка изменилась во время входа. Начните вход заново.",
             )
+
+        if claim == CLAIM_NO_ROW:
+            # Persona does not know the login account yet; the login still wins over the account this
+            # Telegram had (e.g. from the LMS link). Only after the link succeeded: a failed login keeps it.
+            try:
+                await clear_c_of_chat(telegram_user_id)
+            except Exception as e:
+                logger.warning("[OryOAuth] old Telegram mapping not removed (%s); tokens not saved", type(e).__name__)
+                return await _ory_guard_response(
+                    telegram_user_id, status=503, title="Проверка временно недоступна",
+                    message="Не удалось завершить вход. Попробуйте позже.",
+                )
+            logger.info("[OryOAuth] persona has no row for the login account yet; old mapping removed")
 
         # Сохраняем Ory tokens для Gateway MCP (WP-209 Ф0).
         refresh_token = tokens.get("refresh_token")
