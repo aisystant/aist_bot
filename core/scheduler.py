@@ -274,19 +274,14 @@ async def _classify_transport_error(chat_id: int, error: Exception) -> Exception
 
 async def _expire_link_transfers():
     """WP-554 F17: close account-transfer requests unanswered for 24 h and tell the asking Telegram."""
-    if not _bot_token:
-        return
     from handlers.link_transfer import notify_expired
 
-    bot = Bot(token=_bot_token)
     try:
-        expired = await notify_expired(bot)
+        expired = await notify_expired()
         if expired:
             logger.info(f"[Scheduler] link transfer requests expired: {expired}")
     except Exception as e:
         logger.error(f"[Scheduler] link transfer expiry failed: {type(e).__name__}: {e}")
-    finally:
-        await bot.session.close()
 
 
 async def _sync_nc_kind_presses():
