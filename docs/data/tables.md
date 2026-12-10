@@ -49,7 +49,7 @@
 | `desires` | TEXT | `''` | Пожелания |
 | `tg_username` | TEXT | — | Telegram username |
 | `aisystant_id` | TEXT | — | Привязка к Aisystant LMS |
-| `aisystant_linked_at` | TIMESTAMP | — | Когда привязан Aisystant |
+| `aisystant_linked_at` | TIMESTAMP | — | Когда привязан Aisystant; при пустом `aisystant_id` — когда человек сам отвязал (/unlink): тогда автопривязка при /start не срабатывает, привязывает только его /link (WP-554 Ф17, М9) |
 | `dt_connected_at` | TIMESTAMP | — | Когда подключён ЦД |
 | `tier` | TEXT | `'T0'` | UITier (T0-T4, см. CLAUDE.md §12) |
 | `created_at`, `updated_at` | TIMESTAMP | `NOW()` | UTC, naive |

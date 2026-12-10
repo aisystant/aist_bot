@@ -136,11 +136,12 @@ async def clear_c_of_chat(chat_id: int) -> None:
 
 
 async def clear_a(chat_id: int) -> None:
-    """Remove the LMS link (A) of this chat."""
+    """Remove the LMS link (A) of this chat. aisystant_linked_at keeps the time: the chat gave the account
+    up itself, so the silent auto-link on /start does not link it again (aisystant.unlinked_by_person)."""
     pool = await get_pool()
     async with pool.acquire() as conn:
         await conn.execute(
-            "UPDATE public.users SET aisystant_id = NULL, aisystant_linked_at = NULL, "
+            "UPDATE public.users SET aisystant_id = NULL, aisystant_linked_at = NOW(), "
             "updated_at = (NOW() AT TIME ZONE 'utc') WHERE telegram_id = $1",
             chat_id,
         )
