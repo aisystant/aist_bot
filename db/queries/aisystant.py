@@ -19,19 +19,20 @@ from helpers.dual_write import post_event
 logger = get_logger(__name__)
 
 
-async def get_known_account_email(chat_id: int) -> str | None:
-    """E-mail of the person's platform account (persona.ory_identity), None while the platform does not know them.
-
-    Shown when the bot says which Aisystant account it linked by Telegram (WP-554 F17).
-    """
+async def get_lms_account_email(aisystant_id: str) -> str | None:
+    """E-mail of the platform account the LMS id belongs to; None when unknown (WP-554 F17, /link hint)."""
     try:
         pool = await get_persona_pool()
         async with pool.acquire() as conn:
             email = await conn.fetchval(
-                "SELECT email FROM public.ory_identity WHERE telegram_id = $1", chat_id
+                """SELECT email FROM public.ory_identity
+                   WHERE (traits->>'aisystant_suser_id' = $1 OR traits->>'aisystant_id' = $1)
+                   ORDER BY (traits->>'aisystant_suser_id' = $1) DESC
+                   LIMIT 1""",
+                str(aisystant_id),
             )
     except Exception as e:
-        logger.warning("[Aisystant] account e-mail read failed: %s", type(e).__name__)
+        logger.warning("[Aisystant] LMS account e-mail read failed: %s", type(e).__name__)
         return None
     return email.strip() if email else None
 
@@ -152,8 +153,9 @@ async def save_aisystant_link(chat_id: int, aisystant_id: str):
                 """WITH target AS (
                        SELECT account_id FROM public.ory_identity
                        WHERE (traits->>'aisystant_suser_id' = $2 OR traits->>'aisystant_id' = $2)
-                         AND (telegram_id IS NULL OR telegram_id <> $1)
-                         -- WP-554 F17: the LMS link only fills an empty mapping; the login account wins.
+                         -- WP-554 F17: the LMS link only fills an empty mapping on both sides: an account
+                         -- held by another Telegram moves only by its login (transfer), the login account wins.
+                         AND telegram_id IS NULL
                          AND NOT EXISTS (SELECT 1 FROM public.ory_identity x WHERE x.telegram_id = $1)
                        ORDER BY (traits->>'aisystant_suser_id' = $2) DESC
                        LIMIT 1
@@ -165,47 +167,26 @@ async def save_aisystant_link(chat_id: int, aisystant_id: str):
                 chat_id, str(aisystant_id),
             )
             logger.info(f"[Aisystant] persona.ory_identity UPDATE: {persona_result} for chat_id={chat_id} aisystant={aisystant_id}")
-
-            # WP-327 fix (WP-7 IDCOL1 Stage 2, 2026-07-23): sync Ory UUID → public.users.ory_id
-            # so /points and other ory_id-reading handlers work immediately after /link
-            # without a separate DT OAuth flow. This path (aisystant_id linking) never
-            # goes through identity.link_ory(), so it's the only writer of ory_id here —
-            # collision-safe guard (NOT EXISTS) mirrors identity._sync_dt_user_id_from_uuid.
-            ory_uuid = await pconn.fetchval(
-                """SELECT account_id FROM public.ory_identity
-                   WHERE (traits->>'aisystant_suser_id' = $1 OR traits->>'aisystant_id' = $1)
-                   ORDER BY (traits->>'aisystant_suser_id' = $1) DESC
-                   LIMIT 1""",
-                str(aisystant_id),
-            )
-            if ory_uuid:
-                bot_pool = await get_pool()
-                async with bot_pool.acquire() as bconn:
-                    res = await bconn.execute(
-                        '''UPDATE public.users SET ory_id = $2, updated_at = NOW()
-                           WHERE telegram_id = $1 AND ory_id IS NULL
-                             AND NOT EXISTS (SELECT 1 FROM public.users u2 WHERE u2.ory_id = $2)''',
-                        chat_id, str(ory_uuid),
-                    )
-                if res != 'UPDATE 0':
-                    logger.info(f"[Aisystant] synced ory_id={ory_uuid} for chat_id={chat_id}")
-                    # WP-268 Phase 2 dual-write: dt_linked (сохранён после IDCOL1 Ф2 —
-                    # downstream-дашборды могут опираться на этот event_type; account_id
-                    # теперь = ory_id напрямую, не производный dt_user_id)
-                    asyncio.create_task(post_event(
-                        source="aist-bot",
-                        external_id=f"dt-linked-{ory_uuid}",
-                        event_type="dt_linked",
-                        schema_version="v1",
-                        occurred_at=datetime.utcnow(),
-                        account_id=str(ory_uuid),
-                        payload={},
-                    ))
     except Exception as exc:
         # Не блокируем /link — лучше успешная привязка с задержкой ory-моста,
         # чем падение /link целиком. Без telegram_id в persona /consent выведет
         # «синхронизация идёт» (graceful degrade в handlers/consent.py).
         logger.warning(f"[Aisystant] persona.ory_identity UPDATE failed: {exc}")
+
+    # WP-554 F17: public.users.ory_id is an index of persona (C), never of the LMS link (A).
+    from db.queries.login_link import sync_login_link
+    synced = await sync_login_link(chat_id)
+    if synced.outcome in ("set", "replaced") and synced.ory_id:
+        # WP-268 Phase 2 dual-write: dt_linked (downstream dashboards rely on this event type)
+        asyncio.create_task(post_event(
+            source="aist-bot",
+            external_id=f"dt-linked-{synced.ory_id}",
+            event_type="dt_linked",
+            schema_version="v1",
+            occurred_at=datetime.utcnow(),
+            account_id=synced.ory_id,
+            payload={},
+        ))
 
     # Двойной pop: после UPDATE гарантируем, что race-запрос (между UPDATE и pop ДО),
     # который успел закэшировать ещё-None, не оставит stale значение.
@@ -275,22 +256,21 @@ async def save_aisystant_link(chat_id: int, aisystant_id: str):
 
 
 async def remove_aisystant_link(chat_id: int):
-    """Удалить привязку Aisystant аккаунта.
+    """Unlink this Telegram from its account (/unlink), fail-closed (WP-554 F17).
 
-    Чистит public.users (Railway) — путь, который читает get_aisystant_id() как
-    fallback и который save_aisystant_link() всегда проверяет первым при /link
-    ("уже привязан"). Также обнуляет persona.ory_identity.telegram_id (Neon) —
-    primary read-path, симметрично тому, как save_aisystant_link() его проставляет
-    (см. её docstring). Без этого шага resolve_ory_id_from_chat() продолжит
-    находить старую связь по telegram_id, даже когда public.users уже очищен.
-
-    Не трогает public.users.ory_id и development.identity_map — их читают /points
-    и ЦД независимо от aisystant_id; они пересинхронизируются сами при следующем
-    /link (см. save_aisystant_link() строки sync ory_id).
+    Order: gateway tokens, B (public.users.ory_id), C (persona.ory_identity.telegram_id), then A
+    (public.users.aisystant_id). Access goes first: if a step fails the function raises and the later
+    stores keep their values, so the person sees the error and retries. B is cleared here too: a stale B
+    blocked the account's login from another Telegram (OryAccountAlreadyLinked).
+    development.identity_map is not touched (Activity Hub reads it by user, not by account).
     """
+    from db.queries.login_link import remove_login_link, sync_login_link
+
+    await remove_login_link(chat_id)
+
     pool = await get_pool()
     async with pool.acquire() as conn:
-        # Берём user_uuid + предыдущий aisystant_id ДО апдейта
+        # user_uuid and the previous aisystant_id for the event, read before the update
         prev = await conn.fetchrow(
             'SELECT id, aisystant_id FROM public.users WHERE telegram_id = $1',
             chat_id,
@@ -304,27 +284,7 @@ async def remove_aisystant_link(chat_id: int):
             chat_id,
         )
     logger.info(f"Aisystant unlinked: chat_id={chat_id}")
-
-    try:
-        persona_pool = await get_persona_pool()
-        async with persona_pool.acquire() as pconn:
-            persona_result = await pconn.execute(
-                '''UPDATE public.ory_identity
-                   SET telegram_id = NULL
-                   WHERE telegram_id = $1''',
-                chat_id,
-            )
-            logger.info(f"[Aisystant] persona.ory_identity telegram_id cleared: {persona_result} for chat_id={chat_id}")
-    except Exception as exc:
-        # Не блокируем unlink целиком — public.users уже очищен, /link заново
-        # найдёт аккаунт. Симметрично graceful degrade в save_aisystant_link().
-        logger.warning(f"[Aisystant] persona.ory_identity clear failed: {exc}")
-
-    try:
-        from helpers.dual_write import _ory_cache
-        _ory_cache.pop(chat_id, None)
-    except Exception:
-        pass
+    await sync_login_link(chat_id)
 
     # WP-268 Phase 2 dual-write: aisystant_unlinked
     if prev:

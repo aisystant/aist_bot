@@ -591,6 +591,15 @@ async def on_intent_setup(callback: CallbackQuery):
         logger.warning("[intent:setup] setup_screen failed chat_id=%s: %s", chat_id, exc)
 
 
+LOGIN_FIRST_TEXT = "🔑 Сначала войди в аккаунт — без входа согласие не сохранить."
+
+
+async def _answer_login_first(callback: CallbackQuery, chat_id: int) -> None:
+    """Consent pressed without a valid Ory login: an explicit message with the login button (WP-554 F17)."""
+    await callback.answer()
+    await callback.message.answer(LOGIN_FIRST_TEXT, reply_markup=await _retry_keyboard(chat_id))
+
+
 @consent_router.callback_query(F.data == "consent_accept")
 async def on_consent_accept(callback: CallbackQuery):
     user_id = callback.from_user.id
@@ -607,6 +616,10 @@ async def on_consent_accept(callback: CallbackQuery):
     # Локальный фолбэк на сбой шлюза убран: gateway-mcp уже делает retry+backoff
     # (WP-457 Ф12, K3-митигация) — тихая запись в другую таблицу под видом успеха
     # хуже честного отказа для юридически значимого согласия.
+    # WP-554 F17: without an Ory token the gateway cannot store consent; say so instead of failing silently.
+    if not await gateway_mcp.access_token_for(user_id):
+        await _answer_login_first(callback, user_id)
+        return
     try:
         result = await gateway_mcp.grant_consent(
             telegram_user_id=user_id,
@@ -620,12 +633,7 @@ async def on_consent_accept(callback: CallbackQuery):
             # ложная подсказка — повтор без входа даст тот же отказ. Показываем
             # экран с кнопкой входа (уже используется в _LOGIN_STEP_TEXT).
             if gateway_mcp.last_call_error in ("not_authorized", "token_expired"):
-                await callback.answer()
-                await callback.message.answer(
-                    _LOGIN_STEP_TEXT,
-                    parse_mode="HTML",
-                    reply_markup=await _retry_keyboard(user_id),
-                )
+                await _answer_login_first(callback, user_id)
                 return
             await callback.answer("Ошибка записи. Попробуй позже.", show_alert=True)
             return
@@ -773,7 +781,7 @@ async def on_consent_link_now(callback: CallbackQuery):
     existing = await get_aisystant_id(chat_id)
     if existing:
         await callback.message.edit_text(
-            "✅ Аккаунт Aisystant уже привязан. Проверяю синхронизацию…",
+            "🔍 Аккаунт Aisystant найден. Проверяю вход…",
             parse_mode="HTML",
         )
     else:
@@ -797,7 +805,8 @@ async def on_consent_link_now(callback: CallbackQuery):
             return
         await save_aisystant_link(chat_id, aisystant_id)
         await callback.message.edit_text(
-            "✅ <b>Аккаунт Aisystant найден и привязан.</b>\n\nПроверяю Ory-идентификатор…",
+            # WP-554 F17: not "linked" before the login; the login message names the account.
+            "🔍 <b>Нашёл аккаунт Aisystant.</b>\n\nПроверяю вход…",
             parse_mode="HTML",
         )
 

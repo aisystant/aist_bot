@@ -505,50 +505,11 @@ async def on_onboarding_link_start(callback: CallbackQuery) -> None:
     await callback.message.edit_reply_markup(reply_markup=None)
 
     chat_id = callback.from_user.id
-
-    from db.queries.aisystant import get_aisystant_id, save_aisystant_link
-    from clients.aisystant import aisystant as _aisystant
-
-    # Уже привязан (пользователь нажал повторно)?
-    existing = await get_aisystant_id(chat_id)
-    if existing:
-        await _answer_linked_account(callback.message, chat_id)
-        from handlers.consent import show_consent_optin
-        await show_consent_optin(callback.message)
-        return
-
-    # Пробуем найти автоматически
-    try:
-        aisystant_id = await _aisystant.find_user_by_tg(chat_id)
-    except Exception as e:
-        logger.warning("[Onboarding] link_start find_user_by_tg %s: %s", chat_id, e)
-        aisystant_id = None
-
-    if aisystant_id:
-        await save_aisystant_link(chat_id, aisystant_id)
-        await _answer_linked_account(callback.message, chat_id)
-        from handlers.consent import show_consent_optin
-        await show_consent_optin(callback.message)
-        return
-
-    # Не найден — показываем ссылку для привязки через сайт
-    tg_username = callback.from_user.username
-    try:
-        link_url = await _aisystant.get_link_url(chat_id, tg_username)
-    except Exception as e:
-        logger.error("[Onboarding] link_start get_link_url %s: %s", chat_id, e)
-        await callback.message.answer("Ошибка получения ссылки. Попробуйте /link.")
-        return
-
-    await callback.message.answer(
-        "Для привязки:\n\n"
-        "1. Нажмите «Войти в Aisystant» — авторизуйтесь или создайте аккаунт\n"
-        "2. Вернитесь сюда и нажмите «Проверить»",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="🔗 Войти в Aisystant", url=link_url)],
-            [InlineKeyboardButton(text="✅ Проверить", callback_data="link_check")],
-        ]),
-    )
+    # WP-554 F17: the same one screen as /link — "linked" only after a login in this chat, otherwise the
+    # login request (with the LMS hint). Consent is offered after the login, not before.
+    from handlers.link import send_link_screen
+    intern = await get_intern(chat_id)
+    await send_link_screen(callback.message, chat_id, (intern or {}).get('language') or 'ru')
 
 
 @onboarding_router.callback_query(OnboardingStates.choosing_language, F.data.startswith("lang_"))
@@ -1195,16 +1156,20 @@ async def on_marathon_time_input(message: Message, state: FSMContext):
 # ============= WP-79: AUTO-LINK AISYSTANT =============
 
 async def _linked_account_text(chat_id: int) -> str | None:
-    """Which Aisystant account is linked, by e-mail; None while the bot cannot name it (WP-554 F17).
+    """Which Aisystant account is linked, by e-mail; None unless this chat is logged in with it (WP-554 F17).
 
-    Before the first login the Aisystant API returns only the account number, so the bot says nothing about
-    a found account (pilot, 09.12): the consent screen asks for the login, and the post-login message names it.
+    "Linked" needs a login proof: the chat's Ory tokens belong to the account persona maps this Telegram to.
+    A mapping from the LMS link alone is not shown as linked (the /link screen asks for the login instead).
     """
-    from db.queries.aisystant import get_known_account_email
-    email = await get_known_account_email(chat_id)
-    if not email:
+    from db.queries.login_link import login_proof
+    from helpers.dual_write import get_email_from_ory_id
+
+    account_id = await login_proof(chat_id)
+    if not account_id:
         return None
-    return f"✅ <b>Привязан аккаунт Aisystant:</b> {html.escape(email)}\nНе твой? /unlink"
+    email = await get_email_from_ory_id(account_id)
+    shown = html.escape(email.strip()) if email else "аккаунт без почты"
+    return f"✅ <b>Привязан аккаунт Aisystant:</b> {shown}\nНе твой? /unlink"
 
 
 async def _linked_account_suffix(chat_id: int) -> str:

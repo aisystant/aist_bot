@@ -38,6 +38,8 @@ async def test_accept_gap_open_offers_onboarder():
 
     with patch("handlers.consent._resolve_account", new_callable=AsyncMock,
                return_value=(intern, account_id)), \
+         patch("clients.gateway_mcp.gateway_mcp.access_token_for", new_callable=AsyncMock,
+               return_value="token"), \
          patch("clients.gateway_mcp.gateway_mcp.grant_consent", new_callable=AsyncMock,
                return_value={"success": True}), \
          patch("handlers.consent.set_consent_grant", new_callable=AsyncMock), \
@@ -65,6 +67,8 @@ async def test_accept_gap_closed_shows_intent():
 
     with patch("handlers.consent._resolve_account", new_callable=AsyncMock,
                return_value=(intern, account_id)), \
+         patch("clients.gateway_mcp.gateway_mcp.access_token_for", new_callable=AsyncMock,
+               return_value="token"), \
          patch("clients.gateway_mcp.gateway_mcp.grant_consent", new_callable=AsyncMock,
                return_value={"success": True}), \
          patch("handlers.consent.set_consent_grant", new_callable=AsyncMock), \

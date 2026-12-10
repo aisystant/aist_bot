@@ -112,13 +112,21 @@ _LINK_ORY_RETURNING = (
 )
 
 
-async def claim_telegram_for_login_account(telegram_id: int, account_id: str) -> bool:
+CLAIMED = "claimed"
+CLAIM_NO_ROW = "no_row"
+CLAIM_HELD = "held"
+
+
+async def claim_telegram_for_login_account(telegram_id: int, account_id: str) -> tuple[str, Optional[int]]:
     """Make the account the person just logged in with own this Telegram in persona (WP-554 F17).
 
-    persona.ory_identity.telegram_id is the one Telegram ↔ account mapping that deletion, consent and the
-    linked-account screens read. The LMS Telegram link could point it at another account than the login
-    (pilot's acceptance, 09.12: a deletion erased that other account). Decision of the pilot: the login
-    account wins. Returns False when persona has no row for the account yet (nothing is changed then).
+    persona.ory_identity.telegram_id is the one Telegram <-> account mapping. The login account wins over
+    whatever account this Telegram had (the LMS link could point it elsewhere), but it never takes the
+    account from another Telegram: under FOR UPDATE on the account row the claim happens only when the
+    account's telegram_id is empty or already this chat.
+
+    Returns (CLAIMED, None); (CLAIM_NO_ROW, None) when persona has no row for the account yet;
+    (CLAIM_HELD, holder_chat) when another Telegram holds the account. Nothing changes unless CLAIMED.
     """
     from db.connection import get_persona_pool
     from helpers.dual_write import _ory_cache
@@ -126,11 +134,13 @@ async def claim_telegram_for_login_account(telegram_id: int, account_id: str) ->
     pool = await get_persona_pool()
     async with pool.acquire() as conn:
         async with conn.transaction():
-            owned = await conn.fetchval(
-                "SELECT 1 FROM public.ory_identity WHERE account_id = $1::uuid FOR UPDATE", account_id
+            row = await conn.fetchrow(
+                "SELECT telegram_id FROM public.ory_identity WHERE account_id = $1::uuid FOR UPDATE", account_id
             )
-            if not owned:
-                return False
+            if row is None:
+                return CLAIM_NO_ROW, None
+            if row["telegram_id"] is not None and row["telegram_id"] != telegram_id:
+                return CLAIM_HELD, row["telegram_id"]
             await conn.execute(
                 "UPDATE public.ory_identity SET telegram_id = NULL "
                 "WHERE telegram_id = $1 AND account_id <> $2::uuid",
@@ -141,7 +151,7 @@ async def claim_telegram_for_login_account(telegram_id: int, account_id: str) ->
                 telegram_id, account_id,
             )
     _ory_cache.pop(telegram_id, None)
-    return True
+    return CLAIMED, None
 
 
 async def link_ory(telegram_id: int, ory_id: str, email: Optional[str] = None) -> bool:

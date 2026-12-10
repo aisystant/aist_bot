@@ -272,6 +272,18 @@ async def _classify_transport_error(chat_id: int, error: Exception) -> Exception
     return error
 
 
+async def _expire_link_transfers():
+    """WP-554 F17: close account-transfer requests unanswered for 24 h and tell the asking Telegram."""
+    from handlers.link_transfer import notify_expired
+
+    try:
+        expired = await notify_expired()
+        if expired:
+            logger.info(f"[Scheduler] link transfer requests expired: {expired}")
+    except Exception as e:
+        logger.error(f"[Scheduler] link transfer expiry failed: {type(e).__name__}: {e}")
+
+
 async def _sync_nc_kind_presses():
     """WP-568 F19 E4b: resend "do not send this" presses the center has not confirmed yet."""
     from core.nc_preferences import sync_pending
@@ -1340,6 +1352,8 @@ def init_scheduler(bot_dispatcher, aiogram_dispatcher, bot_token: str) -> AsyncI
     _scheduler.add_job(_drain_event_outbox, 'cron', minute='*', max_instances=1)  # WP-567 Ф3в: дожим event_outbox
     _scheduler.add_job(_watch_event_outbox, 'cron', minute='*/10', max_instances=1)  # WP-567 Ф3в: сторож event_outbox
     _scheduler.add_job(_better_stack_heartbeat, 'cron', minute='*')  # WP-244: heartbeat ping каждую минуту
+    if os.getenv("LINK_TRANSFER_ENABLED", "false").lower() == "true":
+        _scheduler.add_job(_expire_link_transfers, 'cron', minute='*/15', max_instances=1)  # WP-554 Ф17
     if os.getenv("NC_KIND_STATE_ENABLED") == "true":
         _scheduler.add_job(  # WP-568 Ф19 Э4б: досылка нажатий «не присылать такое» в Центр
             _sync_nc_kind_presses, 'interval',

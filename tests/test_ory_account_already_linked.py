@@ -82,6 +82,10 @@ async def test_callback_handler_returns_409_instead_of_500_when_ory_id_is_taken(
             patch("db.queries.ory_tokens.save_ory_tokens", save_tokens), \
             patch("clients.gateway_mcp.gateway_mcp", gateway), \
             patch("db.queries.identity.link_ory", link), \
+            patch("db.queries.login_link.find_other_holder", AsyncMock(return_value=None)), \
+            patch("db.queries.login_link.read_b", AsyncMock(return_value=None)), \
+            patch("db.queries.login_link.sync_login_link", AsyncMock()), \
+            patch("db.queries.identity.claim_telegram_for_login_account", AsyncMock(return_value=("claimed", None))), \
             patch.object(oauth_server, "_ory_link_write_lock", _locked), \
             patch.object(oauth_server, "_bot_instance", None):
         resp = await oauth_server.ory_callback_handler(request)
@@ -104,6 +108,10 @@ async def test_callback_handler_still_succeeds_and_saves_tokens_when_link_works(
             patch("db.queries.ory_tokens.save_ory_tokens", save_tokens), \
             patch("clients.gateway_mcp.gateway_mcp", gateway), \
             patch("db.queries.identity.link_ory", link), \
+            patch("db.queries.login_link.find_other_holder", AsyncMock(return_value=None)), \
+            patch("db.queries.login_link.read_b", AsyncMock(return_value=None)), \
+            patch("db.queries.login_link.sync_login_link", AsyncMock()), \
+            patch("db.queries.identity.claim_telegram_for_login_account", AsyncMock(return_value=("claimed", None))), \
             patch.object(oauth_server, "_ory_link_write_lock", _locked), \
             patch("db.connection.get_pool", AsyncMock(side_effect=RuntimeError("no db in test"))), \
             patch.object(oauth_server, "_bot_instance", None):

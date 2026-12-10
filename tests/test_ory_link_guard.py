@@ -37,6 +37,10 @@ async def callback_with_guard(verdict, *, link_result=True, current_sub=SUB):
             patch("clients.ory_link_guard.check_ory_link", guard), \
             patch.object(oauth_server, "_ory_link_write_lock", locked), \
             patch("db.queries.identity.link_ory", link), \
+            patch("db.queries.login_link.find_other_holder", AsyncMock(return_value=None)), \
+            patch("db.queries.login_link.read_b", AsyncMock(return_value=None)), \
+            patch("db.queries.login_link.sync_login_link", AsyncMock()), \
+            patch("db.queries.identity.claim_telegram_for_login_account", AsyncMock(return_value=("claimed", None))), \
             patch("db.queries.ory_tokens.save_ory_tokens", save_tokens), \
             patch("clients.gateway_mcp.gateway_mcp", gateway), \
             patch("db.connection.get_pool", AsyncMock(side_effect=RuntimeError("test db unavailable"))), \

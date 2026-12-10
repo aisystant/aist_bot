@@ -49,6 +49,7 @@ def setup_handlers(dp: AiogramDispatcher, dispatcher: BotDispatcher) -> None:
     from .discourse import discourse_router
     from .siri import siri_router
     from .link import link_router
+    from .link_transfer import link_transfer_router
     from .schedule import schedule_router
     from .guide import guide_router
     from .subscription import subscription_router
@@ -112,6 +113,7 @@ def setup_handlers(dp: AiogramDispatcher, dispatcher: BotDispatcher) -> None:
     dp.include_router(wakatime_router)
     dp.include_router(discourse_router)
     dp.include_router(link_router)
+    dp.include_router(link_transfer_router)
     dp.include_router(schedule_router)
     dp.include_router(guide_router)
     dp.include_router(subscription_router)

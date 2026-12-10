@@ -119,7 +119,19 @@ async def get_intern(chat_id: int) -> dict:
     """Получить профиль + состояние пользователя из БД.
 
     Создаёт записи в users и user_state если не существуют.
+    WP-554 F17: on the way out the account index (public.users.ory_id, here 'dt_user_id') is synced with
+    persona at most once per chat per 10 minutes, so a stale index does not outlive a mapping change.
     """
+    result = await _load_intern(chat_id)
+    from db.queries.login_link import sync_login_link_on_read
+
+    synced = await sync_login_link_on_read(chat_id)
+    if synced is not None and synced.outcome in ("set", "cleared", "replaced"):
+        result['dt_user_id'] = synced.ory_id
+    return result
+
+
+async def _load_intern(chat_id: int) -> dict:
     pool = await get_pool()
     async with traced_acquire(pool, "db.get_intern") as conn:
         row = await conn.fetchrow(_SELECT_JOINED, chat_id)
