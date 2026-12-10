@@ -45,7 +45,10 @@ def test_login_screen_asks_for_login_and_promises_only_the_account_name():
     assert "сам продолжит" not in text
 
 
-def test_post_login_message_names_account_and_continues_to_consent():
-    source = inspect.getsource(oauth_server)
+def test_post_login_message_names_the_account_once():
+    # The single post-login message lives in handlers.link (behaviour: tests/test_wp554_link_flow.py).
+    from handlers import link
+
+    source = inspect.getsource(link.send_login_success)
     assert "Готово! Привязан аккаунт Aisystant: {display}" in source
-    assert 'InlineKeyboardButton(text="Продолжить", callback_data="consent_retry_status")' in source
+    assert "Готово! Привязан" not in inspect.getsource(oauth_server)

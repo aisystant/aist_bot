@@ -22,7 +22,7 @@
 /connect
   ↓
 T0 gate (проверка Ory-аккаунта)
-  ├─ T0 (нет Ory) → "Зарегистрироваться" [кнопка → Kratos форма]
+  ├─ нет аккаунта (ни C, ни B) → "Войти или зарегистрироваться" [кнопка → вход Ory]
   └─ T1+ (есть Ory) ↓
 Menu (выбор клиента)
   ├─ claude.ai
@@ -69,10 +69,11 @@ Instructions (screen per client)
 | Условие | Поведение |
 |---------|-----------|
 | `intern = None` (ни разу не было `/start`) | «Сначала нажми /start» |
-| `intern` есть, Ory-аккаунта нет (T0) | T0 gate: «Зарегистрируйся на Aisystant» + кнопка |
+| `intern` есть, аккаунта нет (ни persona, ни `public.users.ory_id`) | «Войди в аккаунт Aisystant или зарегистрируйся» + кнопка «Войти или зарегистрироваться» |
+| Аккаунт есть (persona или `public.users.ory_id`) | Сразу инструкции подключения |
 | `intern` есть, Ory-аккаунт есть (T1+) | Показывает меню клиентов |
 
-T0 gate реализован через `resolve_ory_id_from_chat` + `ory_oauth.get_authorization_url`.
+T0 gate реализован через `resolve_ory_id_from_chat` (persona) с запасной проверкой `public.users.ory_id` + `ory_oauth.get_authorization_url` (WP-554 Ф17: владельцу аккаунта больше не предлагают «создать аккаунт»).
 Срабатывает в `/connect` и в callback `iwe_connect_start` (точка входа из онбординга).
 
 ## История изменений
@@ -82,4 +83,5 @@ T0 gate реализован через `resolve_ory_id_from_chat` + `ory_oauth.
 | 2026-04-11 | Создание документа (DOC1.C batch) |
 | 2026-06-06 | Gate упрощён: убрано требование `onboarding_completed` (WP-7 QAR5 fix, commit c3ff15b) |
 | 2026-06-13 | T0 gate: пользователи без Ory-аккаунта перенаправляются на регистрацию (commit 4c7307e) |
+| 2026-12-10 | WP-554 Ф17: у кого есть аккаунт — сразу инструкции; остальным «войди или зарегистрируйся» |
 | 2026-12-03 | WP-262: одноразовые коды закрыты. `/connect_external` и `/connect external` сообщают об этом и открывают меню клиентов; `POST /internal/auth/exchange` отвечает 410. Выданные пропуска проверяются, обновляются и отзываются (`/my_clients`) как прежде |

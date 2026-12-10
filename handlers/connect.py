@@ -59,23 +59,42 @@ def _build_menu_keyboard(lang: str) -> InlineKeyboardMarkup:
     ])
 
 
+CONNECT_LOGIN_TEXT = (
+    "Чтобы подключить AI-клиентов, войди в аккаунт Aisystant или зарегистрируйся — "
+    "это займёт полминуты.\n\n"
+    "После входа снова открой /connect — появятся инструкции по подключению."
+)
+CONNECT_LOGIN_BUTTON = "Войти или зарегистрироваться"
+
+
+async def _has_login_account(chat_id: int) -> bool:
+    """The chat has a login account: persona (C) or the bot's index of it (B) (WP-554 F17)."""
+    if await resolve_ory_id_from_chat(chat_id):
+        return True
+    try:
+        from db.queries.login_link import read_b
+
+        return bool(await read_b(chat_id))
+    except Exception as exc:
+        logger.warning("[connect] account index read failed for chat=%s (%s)", chat_id, type(exc).__name__)
+        return False
+
+
 async def _build_t0_gate_message(chat_id: int) -> tuple[str | None, InlineKeyboardMarkup | None]:
-    """Возвращает (text, keyboard) если пользователь T0 (без Ory-аккаунта), иначе (None, None)."""
+    """(text, keyboard) asking to log in or register when the chat has no login account, else (None, None).
+
+    A person who already has an account goes straight to the instructions; only a person without one is
+    asked to log in or register (WP-554 F17: the old text told account holders to create an account).
+    """
     if not ORY_CLIENT_ID:
         return None, None
-    account_id = await resolve_ory_id_from_chat(chat_id)
-    if account_id:
+    if await _has_login_account(chat_id):
         return None, None
     auth_url, _ = await ory_oauth.get_authorization_url(chat_id)
-    text = (
-        "Перед подключением AI-клиентов нужно создать аккаунт на платформе Aisystant.\n\n"
-        "Нажми кнопку ниже — введи email и придумай пароль. Займёт 30 секунд.\n\n"
-        "После регистрации снова открой /connect — появятся инструкции по подключению."
-    )
     keyboard = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="Зарегистрироваться на Aisystant", url=auth_url)],
+        [InlineKeyboardButton(text=CONNECT_LOGIN_BUTTON, url=auth_url)],
     ])
-    return text, keyboard
+    return CONNECT_LOGIN_TEXT, keyboard
 
 
 @connect_router.message(Command("connect_external"))

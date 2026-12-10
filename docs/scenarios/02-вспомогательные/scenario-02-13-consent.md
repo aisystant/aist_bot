@@ -35,6 +35,7 @@ wp: WP-188 (Ф17 + Ф17.10)
 3. /consent (или кнопка «📊 Согласие на трекинг» в /start) → status экран
 4. /consent opt-in (или кнопка «Дать согласие») → privacy-экран + кнопка [✅ Принять]
 5. callback consent_accept → шлюз grant_consent(data_analysis) → consent_grant; бот пишет text_analysis в consent_grant и зеркалит opt_in=TRUE в learning.tracking_consent
+   - нет токена входа (или шлюз ответил «не авторизован») → сообщение «🔑 Сначала войди в аккаунт — без входа согласие не сохранить.» с кнопкой входа; молчаливого отказа нет (WP-554 Ф17)
    ↓
 6. Подтверждение пользователю: «✅ Согласие зафиксировано. Следующий пересчёт ступени — 04:35 МСК.»
 7. Ночью 04:35 МСК — systemd-timer `iwe-stage-evaluator` на tsekh-1:

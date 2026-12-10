@@ -14,6 +14,7 @@ Endpoints:
 """
 
 import asyncio
+import html
 import json
 import os
 import re
@@ -1517,9 +1518,9 @@ async def github_workbook_webhook_handler(request: web.Request) -> web.Response:
 _SUPPORT_TELEGRAM = "@ssm_tg"
 
 _ORY_ALREADY_LINKED_TEXT = (
-    "Этот аккаунт уже привязан к другому вашему Telegram-аккаунту в боте, поэтому "
-    "подключить его здесь не получилось.\n\n"
-    "Войдите с того Telegram, где вы подключали аккаунт раньше, или напишите в "
+    "Этот аккаунт уже привязан к другому Telegram в боте, поэтому подключить его здесь не получилось.\n\n"
+    "Чтобы привязать его здесь, отправьте /unlink в том Telegram, где аккаунт привязан сейчас, "
+    "и войдите снова. Если доступа к тому Telegram нет, напишите в "
     f"поддержку: {_SUPPORT_TELEGRAM}."
 )
 
@@ -1537,11 +1538,35 @@ async def _ory_already_linked_response(telegram_user_id: int) -> web.Response:
         <head><title>Аккаунт уже привязан</title></head>
         <body style="font-family: sans-serif; text-align: center; padding: 50px;">
             <h1>Аккаунт уже привязан</h1>
-            <p>Этот аккаунт уже привязан к другому вашему Telegram-аккаунту в боте.</p>
-            <p>Войдите с того Telegram, где вы подключали аккаунт раньше, или напишите в поддержку: {_SUPPORT_TELEGRAM}.</p>
+            <p>Этот аккаунт уже привязан к другому Telegram в боте.</p>
+            <p>Отправьте /unlink в том Telegram, где аккаунт привязан сейчас, и войдите снова.
+            Если доступа к тому Telegram нет, напишите в поддержку: {_SUPPORT_TELEGRAM}.</p>
         </body>
         </html>
         """,
+        content_type="text/html",
+        status=409,
+    )
+
+
+async def _account_held_elsewhere_response(telegram_user_id: int, holder: int, account_id: str) -> web.Response:
+    """The account belongs to another Telegram: refuse (flag off) or ask the holder to transfer it."""
+    from db.queries.link_transfer import transfer_enabled
+
+    if not transfer_enabled():
+        return await _ory_already_linked_response(telegram_user_id)
+    from handlers.link_transfer import request_transfer
+
+    try:
+        text = await request_transfer(account_id, holder, telegram_user_id)
+    except Exception as e:
+        logger.error("[OryOAuth] Transfer request failed (%s)", type(e).__name__)
+        return await _ory_already_linked_response(telegram_user_id)
+    return web.Response(
+        text=(
+            "<html><body style='font-family:sans-serif;text-align:center;padding:50px'>"
+            f"<h1>Аккаунт привязан к другому Telegram</h1><p>{html.escape(text)}</p></body></html>"
+        ),
         content_type="text/html",
         status=409,
     )
@@ -1748,10 +1773,37 @@ async def ory_callback_handler(request: web.Request) -> web.Response:
         remember_pending_return(telegram_user_id, ory_id, erasure_email)
         return await _erased_return_response(telegram_user_id, email)
 
-    # Привязываем ory_id к telegram_id (T0→T1) ДО сохранения токенов: при конфликте
-    # (аккаунт Ory уже у другой строки) у проигравшей строки не остаётся чужих токенов.
-    from db.queries.identity import OryAccountAlreadyLinked, link_ory
+    # WP-554 F17: persona (C) decides which Telegram the account belongs to. Another holder means the
+    # login must not take the account silently: refuse (pointing to /unlink) or, with
+    # LINK_TRANSFER_ENABLED, ask the holder to confirm a transfer. Nothing is written in either case.
+    from db.queries.login_link import find_other_holder, read_b, sync_login_link
+    try:
+        holder = await find_other_holder(ory_id, telegram_user_id)
+    except Exception as e:
+        logger.warning("[OryOAuth] Holder check unavailable (%s); link and tokens not saved", type(e).__name__)
+        return await _ory_guard_response(
+            telegram_user_id, status=503, title="Проверка временно недоступна",
+            message="Не удалось завершить вход. Попробуйте позже; привязка не изменена.",
+        )
+    if holder is not None:
+        return await _account_held_elsewhere_response(telegram_user_id, holder, ory_id)
+
+    # Fail-closed write order: C first (the login account owns this Telegram), then B, then tokens.
+    from db.queries.identity import OryAccountAlreadyLinked, claim_telegram_for_login_account, link_ory
     async with _ory_link_write_lock(telegram_user_id) as lock_conn:
+        try:
+            previous_account = await read_b(telegram_user_id)
+            if not await claim_telegram_for_login_account(telegram_user_id, ory_id):
+                logger.info("[OryOAuth] persona has no row for the login account yet; Telegram mapping unchanged")
+        except Exception as e:
+            logger.warning("[OryOAuth] Telegram mapping not written (%s); link and tokens not saved", type(e).__name__)
+            return await _ory_guard_response(
+                telegram_user_id, status=503, title="Проверка временно недоступна",
+                message="Не удалось завершить вход. Попробуйте позже; привязка не изменена.",
+            )
+
+        # Привязываем ory_id к telegram_id (T0→T1) ДО сохранения токенов: при конфликте
+        # (аккаунт Ory уже у другой строки) у проигравшей строки не остаётся чужих токенов.
         try:
             linked = await link_ory(telegram_user_id, ory_id, email)
         except OryAccountAlreadyLinked:
@@ -1799,13 +1851,8 @@ async def ory_callback_handler(request: web.Request) -> web.Response:
             gateway_mcp.set_tokens(telegram_user_id, access_token, refresh_token or "", expires_at, ory_id)
         logger.info(f"[OryOAuth] Linked ory_id={ory_id} for telegram_id={telegram_user_id}")
 
-    # WP-554 F17: the login account owns this Telegram on the platform, not the LMS Telegram link.
-    from db.queries.identity import claim_telegram_for_login_account
-    try:
-        if not await claim_telegram_for_login_account(telegram_user_id, ory_id):
-            logger.info("[OryOAuth] persona has no row for the login account yet; Telegram mapping unchanged")
-    except Exception as e:
-        logger.warning("[OryOAuth] Telegram mapping not moved to the login account (%s)", type(e).__name__)
+    # B stays an index of C (no-op when the writes above agree).
+    await sync_login_link(telegram_user_id)
 
     # WP-227 Ф6: backfill ЦД при T0→T1 OAuth (вариант B).
     # T0 пользователь впервые получает ory_id — создаём запись в digital_twins.
@@ -1823,21 +1870,14 @@ async def ory_callback_handler(request: web.Request) -> web.Response:
     except Exception as e:
         logger.warning(f"[OryOAuth] WP-227: digital_twins backfill failed for {ory_id[:8]}: {e}")
 
-    # Уведомляем пользователя в Telegram
+    # One final message names the account and carries the reply keyboard (WP-554 F17); consent and next
+    # steps follow only when they apply.
     if _bot_instance:
         try:
-            from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
-            display = email or ory_id[:8]
-            # Names the linked account and continues to consent: the login screen promised both (WP-554 F17).
-            await _bot_instance.send_message(
-                chat_id=telegram_user_id,
-                text=(
-                    f"✅ Готово! Привязан аккаунт Aisystant: {display}\n"
-                    f"Не твой? /unlink"
-                ),
-                reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
-                    InlineKeyboardButton(text="Продолжить", callback_data="consent_retry_status"),
-                ]]),
+            from handlers.link import send_login_success
+            await send_login_success(
+                _bot_instance, telegram_user_id, ory_id, email or ory_id[:8],
+                first_link=previous_account != ory_id,
             )
         except Exception as e:
             logger.error(f"[OryOAuth] Failed to notify user {telegram_user_id}: {e}")

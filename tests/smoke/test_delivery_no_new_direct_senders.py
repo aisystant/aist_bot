@@ -172,6 +172,7 @@ INITIATIVE_PENDING: frozenset[tuple[str, str]] = frozenset({
     ("handlers/external_session.py", "_heartbeat_soft_fail"),
     ("handlers/external_session.py", "_safe_send"),
     ("handlers/legacy/learning.py", "send_practice_topic"),
+    ("handlers/link.py", "send_login_success"),  # WP-554 F17: moved from ory_callback_handler, answer to the person's own login
     ("handlers/legacy/learning.py", "send_theory_topic"),
     ("handlers/legacy/learning.py", "send_topic"),
     ("handlers/mentorship.py", "cmd_mentor_invite"),
@@ -188,7 +189,6 @@ INITIATIVE_PENDING: frozenset[tuple[str, str]] = frozenset({
     ("oauth_server.py", "internal_notify_handler"),
     ("oauth_server.py", "internal_notify_handler._send"),
     ("oauth_server.py", "linear_callback_handler"),
-    ("oauth_server.py", "ory_callback_handler"),
     ("oauth_server.py", "twin_callback_handler"),
     ("oauth_server.py", "wakatime_callback_handler"),
 })
