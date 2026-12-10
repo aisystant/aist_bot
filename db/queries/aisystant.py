@@ -255,6 +255,17 @@ async def save_aisystant_link(chat_id: int, aisystant_id: str):
         ))
 
 
+async def unlinked_by_person(chat_id: int) -> bool:
+    """The person sent /unlink and has not linked again (WP-554 F17, M9): the LMS link is empty while
+    aisystant_linked_at keeps the unlink time. Only an explicit /link or a login links again."""
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        return bool(await conn.fetchval(
+            "SELECT aisystant_id IS NULL AND aisystant_linked_at IS NOT NULL FROM public.users WHERE telegram_id = $1",
+            chat_id,
+        ))
+
+
 async def remove_aisystant_link(chat_id: int):
     """Unlink this Telegram from its account (/unlink), fail-closed (WP-554 F17).
 
@@ -275,10 +286,12 @@ async def remove_aisystant_link(chat_id: int):
             'SELECT id, aisystant_id FROM public.users WHERE telegram_id = $1',
             chat_id,
         )
+        # WP-554 F17 (M9): aisystant_linked_at stays set with aisystant_id empty — the person unlinked
+        # themselves, so the silent auto-link on /start must not link again (unlinked_by_person).
         await conn.execute(
             '''UPDATE public.users
                SET aisystant_id = NULL,
-                   aisystant_linked_at = NULL,
+                   aisystant_linked_at = NOW(),
                    updated_at = NOW()
                WHERE telegram_id = $1''',
             chat_id,

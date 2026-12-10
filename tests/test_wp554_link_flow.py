@@ -1022,3 +1022,31 @@ async def test_login_drops_its_tokens_when_the_account_moved_meanwhile(monkeypat
     else:
         drop.assert_not_awaited()
         write_b.assert_not_awaited()
+
+
+# ── M9: /unlink sticks against the silent auto-link ───────────────────────────
+
+
+async def test_unlink_keeps_the_time_as_the_unlinked_by_person_mark(db, monkeypatch):
+    fake = db(users={T1: {"ory": X, "lms": "lms-1"}}, persona={X: T1})
+    monkeypatch.setattr(aisystant_queries, "post_event", AsyncMock())
+    await aisystant_queries.remove_aisystant_link(T1)
+    unlink_sql = fake.log[fake.index_of("SET aisystant_id = NULL")]
+    assert "aisystant_linked_at = NOW()" in " ".join(str(unlink_sql).split())
+
+
+@pytest.mark.parametrize("unlinked, expected", [(True, None), (False, "lms-1")])
+async def test_start_auto_link_respects_a_person_unlink(monkeypatch, unlinked, expected):
+    import importlib
+
+    from handlers import onboarding
+
+    client = importlib.import_module("clients.aisystant").aisystant
+
+    save = AsyncMock()
+    monkeypatch.setattr(aisystant_queries, "get_aisystant_id", AsyncMock(return_value=None))
+    monkeypatch.setattr(aisystant_queries, "unlinked_by_person", AsyncMock(return_value=unlinked))
+    monkeypatch.setattr(aisystant_queries, "save_aisystant_link", save)
+    monkeypatch.setattr(client, "find_user_by_tg", AsyncMock(return_value="lms-1"))
+    assert await onboarding._try_auto_link(T1) == expected
+    assert save.await_count == (0 if unlinked else 1)

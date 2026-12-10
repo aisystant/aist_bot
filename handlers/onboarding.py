@@ -1189,13 +1189,16 @@ async def _try_auto_link(chat_id: int) -> str | None:
     Returns Aisystant numeric/string ID if linked, None otherwise.
     """
     try:
-        from db.queries.aisystant import get_aisystant_id, save_aisystant_link
+        from db.queries.aisystant import get_aisystant_id, save_aisystant_link, unlinked_by_person
         from clients.aisystant import aisystant
 
         # Уже привязан?
         existing = await get_aisystant_id(chat_id)
         if existing:
             return existing
+        # WP-554 F17 (M9): the person unlinked themselves; only their own /link links again.
+        if await unlinked_by_person(chat_id):
+            return None
 
         # Пробуем найти
         aisystant_id = await aisystant.find_user_by_tg(chat_id)
