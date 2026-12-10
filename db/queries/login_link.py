@@ -322,7 +322,35 @@ def forget_read_sync(chat_id: int) -> None:
 # ── who else holds an account ─────────────────────────────────────────────────
 
 
-async def find_other_holder(account_id: str, chat_id: int) -> Optional[int]:
+@dataclass(frozen=True)
+class OtherHolder:
+    """Another chat the account belongs to. logged_in: that chat may have logged in to the account (see
+    `logged_in_to`); otherwise the mapping came from elsewhere (the LMS loader) and a login wins over it."""
+
+    chat_id: int
+    logged_in: bool
+
+
+async def logged_in_to(chat_id: int, account_id: str) -> bool:
+    """Whether this chat may hold a login to the account, for deciding if a login may take it away.
+
+    Reads the token store shared by the bots, not this process's cache (another process or bot may have
+    logged the chat in since). A token row without a recorded account counts as a login to it: unknown
+    must not let an account go. A token cached only in this process counts the same way.
+    """
+    from clients.gateway_mcp import gateway_mcp
+    from db.queries.ory_tokens import load_one_ory_token
+
+    row = await load_one_ory_token(chat_id)
+    if row:
+        return not row.get("ory_id") or str(row["ory_id"]) == account_id
+    cached = gateway_mcp._tokens.get(chat_id)
+    if cached:
+        return not cached.get("ory_id") or str(cached["ory_id"]) == account_id
+    return False
+
+
+async def find_other_holder(account_id: str, chat_id: int) -> Optional[OtherHolder]:
     """The chat other than `chat_id` that this account belongs to, or None. Raises when persona is down.
 
     A stale B on another chat is cleaned first, so only a real holder (by C) or an unconfirmable one
@@ -333,10 +361,41 @@ async def find_other_holder(account_id: str, chat_id: int) -> Optional[int]:
         await sync_login_link(stale)
     has_row, telegram = await read_c_telegram(account_id)
     if has_row and telegram is not None and telegram != chat_id:
-        return telegram
+        return OtherHolder(telegram, await logged_in_to(telegram, account_id))
     if stale is not None and await b_holder(account_id, chat_id) is not None:
-        return stale
+        # sync_login_link keeps such B only with a login proof in that chat.
+        return OtherHolder(stale, True)
     return None
+
+
+async def take_from_unproven_holder(chat_id: int, account_id: str, holder: int) -> tuple[str, Optional[int]]:
+    """Move C of the account from `holder`, which never logged in to it, to `chat_id` (the login wins).
+
+    Runs under the holder's cross-process link lock, which the holder's own login callback also takes, and
+    checks the login again under it: a holder that logged in meanwhile keeps the account (CLAIM_HELD).
+    Fail-closed: the holder's B for the account goes before C moves, and once more after, in case a read
+    sync elsewhere refilled it from C in between. Returns the claim result. Raises when a write fails.
+    """
+    from db.queries.identity import CLAIM_HELD, CLAIMED, claim_telegram_for_login_account
+    from helpers.dual_write import _ory_cache
+
+    async with chat_write_lock(holder):
+        if await logged_in_to(holder, account_id):
+            return CLAIM_HELD, holder
+        await _clear_holder_b(holder, account_id)
+        result = await claim_telegram_for_login_account(chat_id, account_id, take_from=holder)
+        if result[0] == CLAIMED:
+            await _clear_holder_b(holder, account_id)
+            logger.info("[LoginLink] login won over a mapping without a login (holder chat=%s)", holder)
+    _ory_cache.pop(holder, None)
+    forget_read_sync(holder)
+    return result
+
+
+async def _clear_holder_b(holder: int, account_id: str) -> None:
+    lock = await bot_profile.chat_lock(holder)
+    async with lock:
+        await _write_b(_CLEAR_B_IF, holder, account_id)
 
 
 # ── unlink ────────────────────────────────────────────────────────────────────

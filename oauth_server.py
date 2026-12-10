@@ -1516,6 +1516,31 @@ async def _ory_already_linked_response(telegram_user_id: int) -> web.Response:
     )
 
 
+async def _account_moved_during_login(telegram_user_id: int, ory_id: str) -> bool:
+    """After the tokens are saved: did a login in the other bot take the account meanwhile (WP-554 F17)?
+
+    The bots keep separate bot databases, so the take there is not serialized with this chat's lock. When
+    persona gives the account to another Telegram now, this chat's new tokens and B for it go again.
+    """
+    from db.queries.login_link import _CLEAR_B_IF, _write_b, drop_gateway_tokens, read_c_telegram
+
+    try:
+        has_row, holder = await read_c_telegram(ory_id)
+    except Exception as e:
+        logger.warning("[OryOAuth] mapping recheck after the login unavailable (%s)", type(e).__name__)
+        return False
+    if not has_row or holder is None or holder == telegram_user_id:
+        return False
+    logger.warning("[OryOAuth] account moved to another Telegram during the login; dropping tokens")
+    try:
+        await drop_gateway_tokens(telegram_user_id)
+        await _write_b(_CLEAR_B_IF, telegram_user_id, ory_id)
+    except Exception as e:
+        # The next read sync clears B (C points elsewhere); the tokens then open nothing tied to the account.
+        logger.warning("[OryOAuth] cleanup after the moved account failed (%s)", type(e).__name__)
+    return True
+
+
 async def _account_held_elsewhere_response(telegram_user_id: int, holder: int, account_id: str) -> web.Response:
     """The account belongs to another Telegram: refuse (flag off) or ask the holder to transfer it."""
     from db.queries.link_transfer import transfer_enabled
@@ -1740,10 +1765,11 @@ async def ory_callback_handler(request: web.Request) -> web.Response:
         remember_pending_return(telegram_user_id, ory_id, erasure_email)
         return await _erased_return_response(telegram_user_id, email)
 
-    # WP-554 F17: persona (C) decides which Telegram the account belongs to. Another holder means the
-    # login must not take the account silently: refuse (pointing to /unlink) or, with
-    # LINK_TRANSFER_ENABLED, ask the holder to confirm a transfer. Nothing is written in either case.
-    from db.queries.login_link import find_other_holder, read_b, sync_login_link
+    # WP-554 F17: persona (C) decides which Telegram the account belongs to. A holder that logged in to
+    # the account keeps it: the login is refused (pointing to /unlink) or, with LINK_TRANSFER_ENABLED, the
+    # holder is asked to confirm a transfer; nothing is written. A holder without such a login got the
+    # mapping from the LMS loader, and the login wins over it (pilot decision 10.12).
+    from db.queries.login_link import find_other_holder, read_b, sync_login_link, take_from_unproven_holder
     try:
         holder = await find_other_holder(ory_id, telegram_user_id)
     except Exception as e:
@@ -1752,8 +1778,10 @@ async def ory_callback_handler(request: web.Request) -> web.Response:
             telegram_user_id, status=503, title="Проверка временно недоступна",
             message="Не удалось завершить вход. Попробуйте позже; привязка не изменена.",
         )
-    if holder is not None:
-        return await _account_held_elsewhere_response(telegram_user_id, holder, ory_id)
+
+    if holder is not None and holder.logged_in:
+        return await _account_held_elsewhere_response(telegram_user_id, holder.chat_id, ory_id)
+    take_from = holder.chat_id if holder is not None else None
 
     # Fail-closed write order: C first (the login account owns this Telegram), then B, then tokens.
     from db.queries.identity import (
@@ -1763,7 +1791,10 @@ async def ory_callback_handler(request: web.Request) -> web.Response:
     async with _ory_link_write_lock(telegram_user_id) as lock_conn:
         try:
             previous_account = await read_b(telegram_user_id)
-            claim, claim_holder = await claim_telegram_for_login_account(telegram_user_id, ory_id)
+            if take_from is not None:
+                claim, claim_holder = await take_from_unproven_holder(telegram_user_id, ory_id, take_from)
+            else:
+                claim, claim_holder = await claim_telegram_for_login_account(telegram_user_id, ory_id)
         except Exception as e:
             logger.warning("[OryOAuth] Telegram mapping not written (%s); link and tokens not saved", type(e).__name__)
             return await _ory_guard_response(
@@ -1835,6 +1866,11 @@ async def ory_callback_handler(request: web.Request) -> web.Response:
             )
             from clients.gateway_mcp import gateway_mcp
             gateway_mcp.set_tokens(telegram_user_id, access_token, refresh_token or "", expires_at, ory_id)
+            if await _account_moved_during_login(telegram_user_id, ory_id):
+                return await _ory_guard_response(
+                    telegram_user_id, status=409, title="Не удалось привязать аккаунт",
+                    message="Привязка изменилась во время входа. Начните вход заново.",
+                )
         logger.info(f"[OryOAuth] Linked ory_id={ory_id} for telegram_id={telegram_user_id}")
 
     # B stays an index of C (no-op when the writes above agree).

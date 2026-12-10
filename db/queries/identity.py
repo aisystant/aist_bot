@@ -117,13 +117,16 @@ CLAIM_NO_ROW = "no_row"
 CLAIM_HELD = "held"
 
 
-async def claim_telegram_for_login_account(telegram_id: int, account_id: str) -> tuple[str, Optional[int]]:
+async def claim_telegram_for_login_account(
+    telegram_id: int, account_id: str, *, take_from: Optional[int] = None,
+) -> tuple[str, Optional[int]]:
     """Make the account the person just logged in with own this Telegram in persona (WP-554 F17).
 
     persona.ory_identity.telegram_id is the one Telegram <-> account mapping. The login account wins over
-    whatever account this Telegram had (the LMS link could point it elsewhere), but it never takes the
-    account from another Telegram: under FOR UPDATE on the account row the claim happens only when the
-    account's telegram_id is empty or already this chat.
+    whatever account this Telegram had (the LMS link could point it elsewhere). It takes the account from
+    another Telegram only when that Telegram is `take_from`, a holder the caller found without a login to
+    the account (its mapping came from the LMS loader); under FOR UPDATE on the account row the claim
+    happens only when the account's telegram_id is empty, this chat or still `take_from`.
 
     Returns (CLAIMED, None); (CLAIM_NO_ROW, None) when persona has no row for the account yet;
     (CLAIM_HELD, holder_chat) when another Telegram holds the account. Nothing changes unless CLAIMED.
@@ -139,8 +142,9 @@ async def claim_telegram_for_login_account(telegram_id: int, account_id: str) ->
             )
             if row is None:
                 return CLAIM_NO_ROW, None
-            if row["telegram_id"] is not None and row["telegram_id"] != telegram_id:
-                return CLAIM_HELD, row["telegram_id"]
+            holder = row["telegram_id"]
+            if holder is not None and holder != telegram_id and holder != take_from:
+                return CLAIM_HELD, holder
             await conn.execute(
                 "UPDATE public.ory_identity SET telegram_id = NULL "
                 "WHERE telegram_id = $1 AND account_id <> $2::uuid",
