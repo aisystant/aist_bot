@@ -303,6 +303,18 @@ async def main():
     except Exception as _e:
         _log_migration_skipped("056 (nc_kind_state)", _e)
 
+    # Migration 058: account transfer requests (WP-554 F17). Only with LINK_TRANSFER_ENABLED: with the
+    # flag off the bot never touches the table; in production the database owner applies the DDL.
+    if os.getenv("LINK_TRANSFER_ENABLED", "false").lower() == "true":
+        try:
+            _m058 = _il.import_module("db.migrations.058_wp554_link_transfer_requests")
+            if await _m058.migrate_if_needed(await _get_pool()):
+                logger.info("✅ Migration 058: link_transfer_requests создана")
+            else:
+                logger.info("✅ Migration 058: link_transfer_requests уже существует")
+        except Exception as _e:
+            _log_migration_skipped("058 (link_transfer_requests)", _e)
+
     # Migration 057: drop ory_login_links (WP-578 F29, variant G). Unused since 06.12. Where the
     # owner already dropped it (production) this is a no-op; the pilot role owns its copy.
     try:

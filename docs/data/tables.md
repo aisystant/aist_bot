@@ -377,6 +377,20 @@
 
 ## 4. Аутентификация и интеграции
 
+### 4.0. `development.link_transfer_requests` (перенос аккаунта в другой Telegram, WP-554 Ф17)
+
+> Вход через Ory в Telegram T2 в аккаунт, который принадлежит Telegram T1, создаёт запрос; T1 подтверждает или отклоняет его кнопкой, через 24 часа без ответа запрос закрывается (планировщик раз в 15 минут). Только при `LINK_TRANSFER_ENABLED=true`; при выключенном флаге бот таблицу не трогает. Миграция 058, таблицу создаёт владелец БД. Почты и текстов не хранит; закрытые запросы удаляются через 30 дней. Код — `db/queries/link_transfer.py`, `handlers/link_transfer.py`.
+
+| Колонка | Тип | По умолчанию | Описание |
+|---------|-----|-------------|----------|
+| `id` | UUID | `gen_random_uuid()` | PK; передаётся в кнопках «Да, перенести» / «Нет» |
+| `account_id` | UUID | — | Аккаунт (Ory); не больше одного открытого запроса на аккаунт |
+| `from_chat` | BIGINT | — | Telegram, которому аккаунт принадлежит сейчас (T1) |
+| `to_chat` | BIGINT | — | Telegram, где выполнен вход (T2) |
+| `created_at` | TIMESTAMPTZ | `NOW()` | Время входа в T2 |
+| `decided_at` | TIMESTAMPTZ | `NULL` | Когда запрос закрыт |
+| `decision` | TEXT | `NULL` | `yes` / `no` / `expired` / `superseded` |
+
 ### 4.1. `ory_tokens` (WP-209: Gateway auth)
 
 > Per-user Ory Bearer token для Gateway MCP. Подробности: [P-10 Gateway MCP § 3](../processes/process-10-gateway-mcp.md).
