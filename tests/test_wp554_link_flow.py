@@ -12,6 +12,7 @@ import os
 import re
 import sys
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -86,6 +87,8 @@ class FakeDB:
         if "SET aisystant_id = NULL" in sql:
             self.users[args[0]]["lms"] = None
             return "UPDATE 1"
+        if sql.startswith("SELECT pg_advisory_xact_lock"):
+            return None
         raise AssertionError(f"unexpected bot SQL: {sql}")
 
     def persona_q(self, sql, args):
@@ -108,6 +111,12 @@ class FakeDB:
                 if tg == args[0]:
                     self.persona[account] = None
             return "UPDATE"
+        if sql.startswith("UPDATE public.ory_identity SET telegram_id = $1 WHERE account_id = $2::uuid AND telegram_id IS NULL"):
+            chat, account = args
+            if account in self.persona and self.persona[account] is None and chat not in self.persona.values():
+                self.persona[account] = chat
+                return "UPDATE 1"
+            return "UPDATE 0"
         if sql.startswith("UPDATE public.ory_identity SET telegram_id = $1 WHERE account_id"):
             self.persona[args[1]] = args[0]
             return "UPDATE"
@@ -143,7 +152,7 @@ class FakeDB:
 
 @pytest.fixture
 def db(monkeypatch):
-    def install(**kwargs):
+    def install(tokens=None, **kwargs):
         fake = FakeDB(**kwargs)
         for module in (login_link, link_transfer):
             monkeypatch.setattr(module, "get_pool", fake.pool("bot"))
@@ -151,6 +160,8 @@ def db(monkeypatch):
         monkeypatch.setattr(aisystant_queries, "get_pool", fake.pool("bot"))
         monkeypatch.setattr(bot_profile, "mirror_enabled_for", lambda _chat: False)
         monkeypatch.setattr(login_link, "drop_gateway_tokens", AsyncMock())
+        monkeypatch.setattr(login_link, "token_account", AsyncMock(return_value=tokens))
+        monkeypatch.setattr(login_link, "_read_breaker_until", 0.0)
         login_link._last_read_sync.clear()
         return fake
     return install
@@ -187,10 +198,32 @@ async def test_sync_replaces_conflicting_index(db):
     assert fake.users[T1]["ory"] == X
 
 
-async def test_sync_keeps_index_when_persona_does_not_know_the_account_yet(db):
-    fake = db(users={T1: {"ory": Y}}, persona={})
+async def test_sync_keeps_unknown_account_index_only_with_a_login_proof(db):
+    fake = db(users={T1: {"ory": Y}}, persona={}, tokens=Y)
     assert (await login_link.sync_login_link(T1)).outcome == "unknown_account"
     assert fake.users[T1]["ory"] == Y
+
+
+async def test_sync_clears_unknown_account_index_without_a_login_proof(db):
+    fake = db(users={T1: {"ory": Y}}, persona={}, tokens=None)
+    assert (await login_link.sync_login_link(T1)).outcome == "cleared"
+    assert fake.users[T1]["ory"] is None
+
+
+async def test_sync_claims_a_late_persona_row_for_a_logged_in_registrant(db):
+    # H2: persona created the row later with telegram_id empty; the chat holds Ory tokens of that account.
+    fake = db(users={T1: {"ory": Y}}, persona={Y: None}, tokens=Y)
+    result = await login_link.sync_login_link(T1)
+    assert (result.outcome, result.ory_id) == ("claimed", Y)
+    assert fake.users[T1]["ory"] == Y
+    assert fake.persona[Y] == T1
+
+
+async def test_sync_never_clears_an_index_equal_to_persona(db):
+    fake = db(users={T1: {"ory": X, "lms": "lms-1"}}, persona={X: T1}, tokens=None)
+    assert (await login_link.sync_login_link(T1)).outcome == "unchanged"
+    assert fake.users[T1]["ory"] == X
+    assert fake.writes() == []
 
 
 async def test_sync_frees_the_account_from_a_stale_index_on_another_chat(db):
@@ -249,14 +282,14 @@ def _message():
     return message
 
 
-async def test_link_with_login_account_sends_exactly_one_message_with_keyboard(monkeypatch):
+async def test_link_with_login_proof_sends_one_message_with_keyboard(monkeypatch):
     message, keyboard = _message(), object()
     find = AsyncMock()
     monkeypatch.setattr(link, "get_intern", AsyncMock(return_value={"language": "ru"}))
-    monkeypatch.setattr(link, "resolve_ory_id_from_chat", AsyncMock(return_value=X))
+    monkeypatch.setattr(login_link, "login_proof", AsyncMock(return_value=X))
+    monkeypatch.setattr("helpers.dual_write.get_email_from_ory_id", AsyncMock(return_value="me@example.org"))
     monkeypatch.setattr(link.aisystant, "find_user_by_tg", find)
     monkeypatch.setattr(link, "tier_reply_keyboard", AsyncMock(return_value=keyboard))
-    monkeypatch.setattr(aisystant_queries, "get_known_account_email", AsyncMock(return_value="me@example.org"))
     await link.cmd_link(message)
     message.answer.assert_awaited_once()
     text = message.answer.await_args.args[0]
@@ -266,8 +299,22 @@ async def test_link_with_login_account_sends_exactly_one_message_with_keyboard(m
     find.assert_not_awaited()
 
 
+async def test_link_with_mapping_but_no_login_asks_to_log_in(monkeypatch):
+    # H4: persona maps the chat (e.g. from the LMS link), but nobody logged in here: not "linked".
+    message = _message()
+    login = _no_login_account(monkeypatch, None, None)
+    monkeypatch.setattr(link, "resolve_ory_id_from_chat", AsyncMock(return_value=X))
+    monkeypatch.setattr("helpers.dual_write.get_email_from_ory_id", AsyncMock(return_value="anna@example.org"))
+    await link.cmd_link(message)
+    message.answer.assert_awaited_once()
+    text = message.answer.await_args.args[0]
+    assert "a***@example.org" in text and "привязан" not in text.lower()
+    assert message.answer.await_args.kwargs["reply_markup"] is login
+
+
 def _no_login_account(monkeypatch, lms_id, email):
     monkeypatch.setattr(link, "get_intern", AsyncMock(return_value={"language": "ru"}))
+    monkeypatch.setattr(login_link, "login_proof", AsyncMock(return_value=None))
     monkeypatch.setattr(link, "resolve_ory_id_from_chat", AsyncMock(return_value=None))
     monkeypatch.setattr(link.aisystant, "find_user_by_tg", AsyncMock(return_value=lms_id))
     monkeypatch.setattr(link, "save_aisystant_link", AsyncMock())
@@ -380,12 +427,61 @@ async def test_connect_asks_to_log_in_only_without_an_account(monkeypatch, c_acc
         assert (text, keyboard) == (None, None)
 
 
+# ── read-path latency (H3) ────────────────────────────────────────────────────
+
+
+async def test_read_path_gives_up_quickly_when_persona_hangs_and_opens_the_breaker(db, monkeypatch):
+    import asyncio
+    import time
+
+    fake = db(users={T1: {"ory": Y}}, persona={Y: T2})
+    calls = []
+
+    async def hanging(_chat):
+        calls.append(1)
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(login_link, "read_c_account", hanging)
+    monkeypatch.setattr(login_link, "READ_PERSONA_TIMEOUT_S", 0.2)
+    started = time.monotonic()
+    assert await login_link.sync_login_link_on_read(T1) is None
+    assert time.monotonic() - started < 1.5
+    assert fake.writes() == [] and fake.users[T1]["ory"] == Y
+    login_link._last_read_sync.clear()
+    assert await login_link.sync_login_link_on_read(T1) is None  # breaker open: persona not asked again
+    assert len(calls) == 1
+
+
+async def test_get_intern_returns_promptly_when_persona_hangs(db, monkeypatch):
+    import asyncio
+    import time
+
+    from db.queries import users
+
+    db(users={T1: {"ory": Y}}, persona={Y: T2})
+
+    async def hanging(_chat):
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(login_link, "read_c_account", hanging)
+    monkeypatch.setattr(login_link, "READ_PERSONA_TIMEOUT_S", 0.2)
+    monkeypatch.setattr(users, "_load_intern", AsyncMock(return_value={"chat_id": T1, "dt_user_id": Y}))
+    started = time.monotonic()
+    intern = await users.get_intern(T1)
+    assert time.monotonic() - started < 1.5
+    assert intern["dt_user_id"] == Y
+
+
 # ── transfer ──────────────────────────────────────────────────────────────────
+
+
+REQ = "33333333-3333-3333-3333-333333333333"
+_REQUEST = link_transfer.TransferRequest(REQ, X, T1, T2, datetime(2026, 12, 10, 9, 5, tzinfo=timezone.utc))
 
 
 @pytest.fixture
 def queue(monkeypatch):
-    """Messages queued through core.notification_service.enqueue: chat -> list of (text, actions, class)."""
+    """Messages queued through core.notification_service.enqueue: (chat, text, actions, class)."""
     queued = []
 
     async def enqueue(chat_id, klass, content_spec, **kwargs):
@@ -396,59 +492,95 @@ def queue(monkeypatch):
     return queued
 
 
+@pytest.fixture
+def flag_on(monkeypatch):
+    monkeypatch.setenv("LINK_TRANSFER_ENABLED", "true")
+
+
 @contextlib.asynccontextmanager
 async def _locked(_chat_id):
     yield MagicMock(fetchval=AsyncMock(return_value=X))
 
 
-async def _login_held_elsewhere(monkeypatch, flag, queue):
+async def _login(monkeypatch, *, holder, claim=("claimed", None), superseded=()):
     import oauth_server
 
-    monkeypatch.setenv("LINK_TRANSFER_ENABLED", "true" if flag else "false")
     request = MagicMock()
     request.query = {"code": "c", "state": "s"}
-    link_ory, save_tokens, create = AsyncMock(), AsyncMock(), AsyncMock()
+    link_ory, save_tokens, create = AsyncMock(return_value=True), AsyncMock(), AsyncMock()
     bot = MagicMock()
     bot.send_message = AsyncMock()
-    created = link_transfer.TransferRequest("req-1", X, T1, T2, datetime(2026, 12, 10, 9, 5, tzinfo=timezone.utc))
-    create.return_value = created
+    create.return_value = (_REQUEST, list(superseded))
+    clear_c = AsyncMock()
     with patch.object(oauth_server.ory_oauth, "validate_state", AsyncMock(return_value=T2)), \
             patch.object(oauth_server.ory_oauth, "exchange_code", AsyncMock(return_value={"access_token": "a"})), \
             patch.object(oauth_server.ory_oauth, "get_userinfo", AsyncMock(return_value={"sub": X, "email": "me@example.org"})), \
-            patch("db.queries.login_link.find_other_holder", AsyncMock(return_value=T1)), \
+            patch("db.queries.login_link.find_other_holder", AsyncMock(return_value=holder)), \
+            patch("db.queries.login_link.read_b", AsyncMock(return_value=None)), \
+            patch("db.queries.login_link.sync_login_link", AsyncMock()), \
+            patch("db.queries.login_link.clear_c_of_chat", clear_c), \
+            patch("db.queries.identity.claim_telegram_for_login_account", AsyncMock(return_value=claim)), \
             patch("db.queries.identity.link_ory", link_ory), \
             patch("db.queries.ory_tokens.save_ory_tokens", save_tokens), \
+            patch("clients.gateway_mcp.gateway_mcp", MagicMock()), \
             patch("db.queries.link_transfer.create_request", create), \
             patch("helpers.dual_write.get_email_from_ory_id", AsyncMock(return_value="me@example.org")), \
+            patch("db.connection.get_pool", AsyncMock(side_effect=RuntimeError("no db in test"))), \
             patch.object(oauth_server, "_ory_link_write_lock", _locked), \
             patch.object(oauth_server, "_bot_instance", bot):
         response = await oauth_server.ory_callback_handler(request)
-    link_ory.assert_not_awaited()
-    save_tokens.assert_not_awaited()
-    return response, bot, create
+    return SimpleNamespace(response=response, bot=bot, create=create, link_ory=link_ory,
+                           save_tokens=save_tokens, clear_c=clear_c)
+
+
+async def test_login_without_persona_row_drops_the_lms_mapping_of_this_chat(monkeypatch, queue):
+    # H1: persona has no row for login account Y while C(chat) = X from the LMS link: the login wins.
+    result = await _login(monkeypatch, holder=None, claim=("no_row", None))
+    assert result.response.status == 200
+    result.clear_c.assert_awaited_once_with(T2)
+    result.link_ory.assert_awaited_once()
+    result.save_tokens.assert_awaited_once()
+
+
+async def test_late_holder_found_by_the_claim_gets_the_holder_answer(monkeypatch, queue):
+    # M3: another Telegram took the account between the holder check and the claim.
+    monkeypatch.setenv("LINK_TRANSFER_ENABLED", "false")
+    result = await _login(monkeypatch, holder=None, claim=("held", T1))
+    assert result.response.status == 409 and "/unlink" in result.response.text
+    result.link_ory.assert_not_awaited()
+    result.save_tokens.assert_not_awaited()
 
 
 async def test_transfer_flag_off_keeps_the_rejection_and_points_to_unlink(monkeypatch, queue):
-    response, bot, create = await _login_held_elsewhere(monkeypatch, False, queue)
-    assert response.status == 409
-    assert "/unlink" in response.text
-    create.assert_not_awaited()
+    monkeypatch.setenv("LINK_TRANSFER_ENABLED", "false")
+    result = await _login(monkeypatch, holder=T1)
+    assert result.response.status == 409
+    assert "/unlink" in result.response.text
+    result.create.assert_not_awaited()
+    result.link_ory.assert_not_awaited()
+    result.save_tokens.assert_not_awaited()
     assert queue == []
-    assert [c.kwargs["chat_id"] for c in bot.send_message.await_args_list] == [T2]
-    assert "/unlink" in bot.send_message.await_args.kwargs["text"]
+    assert [c.kwargs["chat_id"] for c in result.bot.send_message.await_args_list] == [T2]
+    assert "/unlink" in result.bot.send_message.await_args.kwargs["text"]
 
 
-async def test_transfer_flag_on_asks_the_holder_and_tells_the_new_telegram(monkeypatch, queue):
-    response, bot, create = await _login_held_elsewhere(monkeypatch, True, queue)
-    create.assert_awaited_once_with(X, T1, T2)
-    assert response.status == 409
-    assert "Я отправил туда запрос на перенос" in response.text
-    bot.send_message.assert_not_awaited()
+async def test_transfer_flag_on_asks_the_holder_and_tells_the_new_telegram(monkeypatch, queue, flag_on):
+    older = link_transfer.TransferRequest(
+        "44444444-4444-4444-4444-444444444444", X, T1, 3003, datetime(2026, 12, 10, 8, 0, tzinfo=timezone.utc),
+    )
+    result = await _login(monkeypatch, holder=T1, superseded=[older])
+    result.create.assert_awaited_once_with(X, T1, T2)
+    result.link_ory.assert_not_awaited()
+    result.save_tokens.assert_not_awaited()
+    assert result.response.status == 409
+    assert "Я отправил туда запрос на перенос" in result.response.text
+    result.bot.send_message.assert_not_awaited()
     sent = {chat: (text, actions, klass) for chat, text, actions, klass in queue}
-    assert set(sent) == {T1, T2}
+    assert set(sent) == {T1, T2, 3003}
+    assert sent[3003][0] == transfer_handlers.NOT_CONFIRMED_TEXT  # M5: superseded request is told
     assert "(время входа: 12:05 МСК)" in sent[T1][0]
     assert sent[T1][1] == [
-        {"label": "Да, перенести", "action": "lt:y:req-1"}, {"label": "Нет", "action": "lt:n:req-1"},
+        {"label": "Да, перенести", "action": f"lt:y:{REQ}"}, {"label": "Нет", "action": f"lt:n:{REQ}"},
     ]
     assert sent[T1][2] == "critical"
     assert sent[T2][0] == "Аккаунт me@example.org привязан к другому Telegram. Я отправил туда запрос на перенос."
@@ -464,76 +596,119 @@ def _press(data, chat=T1):
     return callback
 
 
-_REQUEST = link_transfer.TransferRequest("req-1", X, T1, T2, datetime(2026, 12, 10, 9, 5, tzinfo=timezone.utc))
-
-
-async def test_yes_moves_the_account_fail_closed(db, monkeypatch, queue):
-    fake = db(users={T1: {"ory": X}, T2: {"ory": None}}, persona={X: T1})
-    decide = AsyncMock(return_value=_REQUEST)
-    monkeypatch.setattr(link_transfer, "decide", decide)
-    monkeypatch.setattr("helpers.dual_write.get_email_from_ory_id", AsyncMock(return_value="me@example.org"))
-
+def _fake_link_ory(fake):
     async def link_ory(chat, account, _email):
         fake.log.append(("bot", "link_ory", (chat, account)))
         fake.users[chat]["ory"] = account
         return True
+    return link_ory
 
-    monkeypatch.setattr("db.queries.identity.link_ory", link_ory)
-    callback = _press("lt:y:req-1")
+
+async def test_yes_moves_the_account_fail_closed(db, monkeypatch, queue, flag_on):
+    fake = db(users={T1: {"ory": X, "lms": "lms-1"}, T2: {"ory": None}}, persona={X: T1}, tokens=X)
+    decide = AsyncMock(return_value=_REQUEST)
+    monkeypatch.setattr(link_transfer, "decide", decide)
+    monkeypatch.setattr("helpers.dual_write.get_email_from_ory_id", AsyncMock(return_value="me@example.org"))
+    monkeypatch.setattr("db.queries.identity.link_ory", _fake_link_ory(fake))
+    monkeypatch.setattr("handlers.link.login_url", AsyncMock(return_value="https://login"))
+    callback = _press(f"lt:y:{REQ}")
     await transfer_handlers.on_transfer_yes(callback)
 
-    decide.assert_awaited_once_with("req-1", T1, "yes")
+    decide.assert_awaited_once_with(REQ, T1, "yes")
     login_link.drop_gateway_tokens.assert_awaited_once_with(T1)
+    locks = [i for i, (_d, sql, _a) in enumerate(fake.log) if sql.startswith("SELECT pg_advisory_xact_lock")]
+    assert [fake.log[i][2] for i in locks] == [(str(T1),), (str(T2),)]  # both chats, smaller id first
     old_index = fake.index_of("UPDATE public.users SET ory_id = NULL")
     persona_move = fake.index_of("UPDATE public.ory_identity SET telegram_id = $1 WHERE account_id")
+    old_lms = fake.index_of("SET aisystant_id = NULL")
     new_index = fake.index_of("link_ory")
-    assert old_index < persona_move < new_index
+    assert locks[-1] < old_index < persona_move < old_lms < new_index
     assert fake.persona[X] == T2
-    assert fake.users == {T1: {"ory": None}, T2: {"ory": X}}
-    assert [(chat, text) for chat, text, _a, _k in queue] == [
-        (T2, "Готово! Аккаунт me@example.org теперь привязан к этому Telegram")
-    ]
+    assert fake.users == {T1: {"ory": None, "lms": None}, T2: {"ory": X}}
+    assert queue == [(
+        T2, transfer_handlers.done_text("me@example.org"),
+        [{"label": "🔑 Войти в Aisystant", "url": "https://login"}], "critical",
+    )]
     callback.message.answer.assert_awaited_once_with("Аккаунт me@example.org перенесён в другой Telegram")
 
 
-async def test_yes_aborts_when_the_account_moved_meanwhile(db, monkeypatch, queue):
-    fake = db(users={T1: {"ory": None}, T2: {"ory": None}}, persona={X: None})
+async def test_yes_keeps_other_access_of_the_old_telegram(db, monkeypatch, queue, flag_on):
+    # M1: the old Telegram's B and tokens belong to another account: they stay.
+    fake = db(users={T1: {"ory": Y}, T2: {"ory": None}}, persona={X: T1, Y: None}, tokens=Y)
+    monkeypatch.setattr(link_transfer, "decide", AsyncMock(return_value=_REQUEST))
+    monkeypatch.setattr("helpers.dual_write.get_email_from_ory_id", AsyncMock(return_value=None))
+    monkeypatch.setattr("db.queries.identity.link_ory", _fake_link_ory(fake))
+    monkeypatch.setattr("handlers.link.login_url", AsyncMock(return_value=None))
+    await transfer_handlers.on_transfer_yes(_press(f"lt:y:{REQ}"))
+    login_link.drop_gateway_tokens.assert_not_awaited()
+    assert fake.persona[X] == T2
+    assert fake.users[T2]["ory"] == X
+
+
+async def test_yes_aborts_before_any_write_when_the_account_moved_meanwhile(db, monkeypatch, queue, flag_on):
+    fake = db(users={T1: {"ory": X}, T2: {"ory": None}}, persona={X: None}, tokens=X)
     monkeypatch.setattr(link_transfer, "decide", AsyncMock(return_value=_REQUEST))
     monkeypatch.setattr("helpers.dual_write.get_email_from_ory_id", AsyncMock(return_value=None))
     link_ory = AsyncMock()
     monkeypatch.setattr("db.queries.identity.link_ory", link_ory)
-    callback = _press("lt:y:req-1")
+    callback = _press(f"lt:y:{REQ}")
     await transfer_handlers.on_transfer_yes(callback)
     link_ory.assert_not_awaited()
-    assert fake.persona[X] is None
+    login_link.drop_gateway_tokens.assert_not_awaited()
+    assert fake.writes() == []
+    assert fake.users[T1]["ory"] == X
     assert "Не получилось перенести" in callback.message.answer.await_args.args[0]
 
 
-async def test_no_tells_both_telegrams_and_moves_nothing(monkeypatch, queue):
+async def test_no_tells_both_telegrams_and_moves_nothing(monkeypatch, queue, flag_on):
     monkeypatch.setattr(link_transfer, "decide", AsyncMock(return_value=_REQUEST))
     perform = AsyncMock()
     monkeypatch.setattr(link_transfer, "perform_transfer", perform)
-    callback = _press("lt:n:req-1")
+    callback = _press(f"lt:n:{REQ}")
     await transfer_handlers.on_transfer_no(callback)
-    link_transfer.decide.assert_awaited_once_with("req-1", T1, "no")
+    link_transfer.decide.assert_awaited_once_with(REQ, T1, "no")
     perform.assert_not_awaited()
     assert [(chat, text) for chat, text, _a, _k in queue] == [(T2, transfer_handlers.NOT_CONFIRMED_TEXT)]
     assert "смени пароль" in callback.message.answer.await_args.args[0]
 
 
-async def test_press_on_an_expired_request_changes_nothing(monkeypatch, queue):
-    monkeypatch.setattr(link_transfer, "decide", AsyncMock(return_value=None))
+async def test_press_on_a_closed_or_foreign_request_changes_nothing(monkeypatch, queue, flag_on):
+    # decide() returns None for a repeated "Да" or a press by someone who does not hold the request.
+    decide = AsyncMock(return_value=None)
+    monkeypatch.setattr(link_transfer, "decide", decide)
     perform = AsyncMock()
     monkeypatch.setattr(link_transfer, "perform_transfer", perform)
-    callback = _press("lt:y:req-1")
+    callback = _press(f"lt:y:{REQ}", chat=9999)
     await transfer_handlers.on_transfer_yes(callback)
+    decide.assert_awaited_once_with(REQ, 9999, "yes")
     perform.assert_not_awaited()
-    callback.message.answer.assert_awaited_once_with("Этот запрос на перенос уже не действует.")
+    callback.message.answer.assert_awaited_once_with(transfer_handlers.REQUEST_GONE_TEXT)
     assert queue == []
 
 
-async def test_expiry_tells_the_asking_telegram(monkeypatch, queue):
-    monkeypatch.setenv("LINK_TRANSFER_ENABLED", "true")
+@pytest.mark.parametrize("handler", ["on_transfer_yes", "on_transfer_no"])
+async def test_presses_with_the_flag_off_never_touch_the_database(monkeypatch, queue, handler):
+    monkeypatch.delenv("LINK_TRANSFER_ENABLED", raising=False)
+    monkeypatch.setattr(link_transfer, "get_pool", AsyncMock(side_effect=AssertionError("table touched")))
+    decide = AsyncMock()
+    monkeypatch.setattr(link_transfer, "decide", decide)
+    callback = _press(f"lt:y:{REQ}")
+    await getattr(transfer_handlers, handler)(callback)
+    decide.assert_not_awaited()
+    callback.answer.assert_awaited_once()
+    callback.message.answer.assert_awaited_once_with(transfer_handlers.REQUEST_GONE_TEXT)
+
+
+async def test_malformed_request_id_is_rejected_without_a_query(monkeypatch, queue, flag_on):
+    decide = AsyncMock()
+    monkeypatch.setattr(link_transfer, "decide", decide)
+    callback = _press("lt:y:not-a-uuid")
+    await transfer_handlers.on_transfer_yes(callback)
+    decide.assert_not_awaited()
+    callback.message.answer.assert_awaited_once_with(transfer_handlers.REQUEST_GONE_TEXT)
+
+
+async def test_expiry_tells_the_asking_telegram(monkeypatch, queue, flag_on):
     monkeypatch.setattr(link_transfer, "expire_due", AsyncMock(return_value=[_REQUEST]))
     assert await transfer_handlers.notify_expired() == 1
     assert [(chat, text) for chat, text, _a, _k in queue] == [(T2, transfer_handlers.NOT_CONFIRMED_TEXT)]
@@ -548,10 +723,11 @@ async def test_flag_off_never_touches_the_request_table(monkeypatch, queue):
     assert queue == []
 
 
-def test_request_sql_closes_only_open_unexpired_requests_of_the_holder():
+def test_decide_is_atomic_and_bound_to_the_holder():
     import inspect
 
     source = _norm(inspect.getsource(link_transfer.decide))
+    assert "UPDATE development.link_transfer_requests" in source.replace("{TABLE}", "development.link_transfer_requests")
     assert "WHERE id = $1::uuid AND from_chat = $2 AND decided_at IS NULL" in source
     assert "created_at > NOW() - INTERVAL" in source
     assert re.search(r"FOR UPDATE", inspect.getsource(link_transfer.move_persona_mapping))
@@ -575,3 +751,61 @@ def test_audit_passes_on_consistent_data_with_unfinished_rows():
     counts = classify({1: "a"}, {1: "a", 2: "b"}, persona_accounts={"a", "b"})
     assert (counts.consistent, counts.stale, counts.unfinished, counts.conflict) == (1, 0, 1, 0)
     assert not counts.failed
+
+
+# ── other "linked" screens and writers ────────────────────────────────────────
+
+
+async def test_settings_aisystant_screen_is_the_link_screen_without_linked_claim(monkeypatch):
+    from states.common.settings import SettingsState
+
+    from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+    button = InlineKeyboardButton(text="🔑 Войти в Aisystant", url="https://login")
+    login = InlineKeyboardMarkup(inline_keyboard=[[button]])
+    monkeypatch.setattr(link, "build_link_screen", AsyncMock(
+        return_value=link.LinkScreen(False, "🔑 Нашёл в LMS аккаунт a***@example.org.", login)
+    ))
+    fake_self = SimpleNamespace(_get_lang=lambda _u: "ru", _get_chat_id=lambda _u: T1)
+    callback = MagicMock()
+    callback.message.edit_text = AsyncMock()
+    callback.message.answer = AsyncMock()
+    await SettingsState._show_aisystant_connection(fake_self, object(), callback)
+    callback.message.edit_text.assert_awaited_once()
+    text = callback.message.edit_text.await_args.args[0]
+    rows = callback.message.edit_text.await_args.kwargs["reply_markup"].inline_keyboard
+    assert "привязан" not in text.lower()
+    assert rows[0] == [button] and rows[-1][0].callback_data == "settings_back_to_menu"
+    callback.message.answer.assert_not_awaited()  # no separate keyboard message
+
+
+async def test_onboarding_link_button_shows_the_one_link_screen(monkeypatch):
+    from handlers import onboarding
+
+    screen = AsyncMock()
+    monkeypatch.setattr(link, "send_link_screen", screen)
+    monkeypatch.setattr(onboarding, "get_intern", AsyncMock(return_value={"language": "ru"}))
+    save = AsyncMock()
+    monkeypatch.setattr(aisystant_queries, "save_aisystant_link", save)
+    callback = MagicMock()
+    callback.from_user.id = T1
+    callback.answer = AsyncMock()
+    callback.message.edit_reply_markup = AsyncMock()
+    callback.message.answer = AsyncMock()
+    await onboarding.on_onboarding_link_start(callback)
+    screen.assert_awaited_once_with(callback.message, T1, "ru")
+    callback.message.answer.assert_not_awaited()
+
+
+def test_only_the_index_sync_and_the_login_write_the_account_index():
+    # M8 sweep: public.users.ory_id is written only by login_link (index of persona) and identity.link_ory.
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    writers = set()
+    for folder, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in {"tests", "archive", "migrations", ".venv", "__pycache__", "scripts"}]
+        for name in files:
+            if name.endswith(".py"):
+                path = os.path.join(folder, name)
+                if re.search(r"UPDATE public\.users SET ory_id", _norm(open(path, encoding="utf-8").read())):
+                    writers.add(os.path.relpath(path, root))
+    assert writers == {"db/queries/login_link.py", "db/queries/identity.py"}

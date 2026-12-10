@@ -10,6 +10,7 @@ Messages to a chat other than the one that pressed a button go through the deliv
 from __future__ import annotations
 
 import logging
+import uuid
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -27,10 +28,18 @@ link_transfer_router = Router(name="link_transfer")
 CALLBACK_YES = "lt:y:"
 CALLBACK_NO = "lt:n:"
 
+REQUEST_GONE_TEXT = "Этот запрос на перенос уже не действует."
 NOT_CONFIRMED_TEXT = (
     "Перенос не подтверждён. Если запрос отправлял не ты — смени пароль аккаунта. "
     "Если доступа к старому Telegram нет — напиши в поддержку (укажи почту аккаунта и время попытки)"
 )
+
+
+def done_text(account: str) -> str:
+    return (
+        f"Готово! Аккаунт {account} теперь привязан к этому Telegram. "
+        "Войди в аккаунт ещё раз — после этого бот сможет работать от твоего имени."
+    )
 
 
 def requested_text(account: str) -> str:
@@ -80,8 +89,11 @@ async def _notify(chat_id: int, text: str, key: str, actions: Optional[list[dict
 async def request_transfer(account_id: str, from_chat: int, to_chat: int) -> str:
     """Open a request and ask the holder. Returns the text for the new Telegram (also sent there)."""
     account = await _account_label(account_id)
-    request = await link_transfer.create_request(account_id, from_chat, to_chat)
+    request, superseded = await link_transfer.create_request(account_id, from_chat, to_chat)
     logger.info("[LinkTransfer] request opened id=%s", request.id)
+    for old in superseded:
+        if old.to_chat != to_chat:
+            await _notify(old.to_chat, NOT_CONFIRMED_TEXT, f"{old.id}:superseded")
     asked = await _notify(
         from_chat, question_text(account, request.created_at), f"{request.id}:ask",
         question_actions(request.id),
@@ -96,17 +108,38 @@ async def request_transfer(account_id: str, from_chat: int, to_chat: int) -> str
     return text
 
 
+def _request_id(callback: CallbackQuery, prefix: str) -> Optional[str]:
+    """The request id from the button; None for a malformed one or with the flag off (no DB access then)."""
+    if not link_transfer.transfer_enabled():
+        return None
+    try:
+        return str(uuid.UUID(callback.data[len(prefix):]))
+    except ValueError:
+        return None
+
+
 async def _decided(callback: CallbackQuery, prefix: str, decision: str) -> Optional[TransferRequest]:
-    request_id = callback.data[len(prefix):]
-    request = await link_transfer.decide(request_id, callback.from_user.id, decision)
+    """Close the request if this presser holds it and it is still open; else say it is gone."""
+    request_id = _request_id(callback, prefix)
+    request = None
+    if request_id is not None:
+        # decide() binds from_chat to the presser and decided_at IS NULL: a forged or repeated press is a no-op
+        request = await link_transfer.decide(request_id, callback.from_user.id, decision)
     try:
         await callback.message.edit_reply_markup(reply_markup=None)
     except Exception as exc:
         logger.debug("[LinkTransfer] buttons not removed (%s)", type(exc).__name__)
     if request is None:
         await callback.answer()
-        await callback.message.answer("Этот запрос на перенос уже не действует.")
+        await callback.message.answer(REQUEST_GONE_TEXT)
     return request
+
+
+async def _login_actions(chat_id: int) -> list[dict]:
+    from handlers.link import LOGIN_BUTTON_TEXT, login_url
+
+    url = await login_url(chat_id)
+    return [{"label": LOGIN_BUTTON_TEXT, "url": url}] if url else []
 
 
 @link_transfer_router.callback_query(F.data.startswith(CALLBACK_YES))
@@ -131,7 +164,10 @@ async def on_transfer_yes(callback: CallbackQuery):
             f"{request.id}:failed",
         )
         return
-    await _notify(request.to_chat, f"Готово! Аккаунт {account} теперь привязан к этому Telegram", f"{request.id}:done")
+    # T2 has no tokens yet (they are not kept in the request): one more login, with the button.
+    await _notify(
+        request.to_chat, done_text(account), f"{request.id}:done", await _login_actions(request.to_chat),
+    )
     await callback.message.answer(f"Аккаунт {account} перенесён в другой Telegram")
 
 

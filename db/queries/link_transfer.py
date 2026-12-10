@@ -3,9 +3,12 @@
 Behind LINK_TRANSFER_ENABLED (default off). With the flag off nothing here touches
 development.link_transfer_requests (migration 058, applied by the database owner).
 
-The move is fail-closed: access of the old Telegram goes first (tokens, B), then C moves under
-FOR UPDATE on the account's persona row, then the new Telegram gets B. A failure in the middle leaves
-the account with neither Telegram, never with both.
+The move is fail-closed: it starts only if persona still gives the account to the old Telegram; then
+the old Telegram's access to this account goes (its tokens for the account, its B if it is the account),
+C moves under FOR UPDATE on the account's persona row, the old LMS link (A) goes, and only then the new
+Telegram gets B. Both chats' cross-process link locks are held (smaller chat id first) and the old
+chat's in-process lock covers B and C. A failure in the middle leaves the account with neither Telegram,
+never with both.
 """
 
 from __future__ import annotations
@@ -59,21 +62,21 @@ def _request(row) -> TransferRequest:
 _RETURNING = " RETURNING id, account_id, from_chat, to_chat, created_at"
 
 
-async def create_request(account_id: str, from_chat: int, to_chat: int) -> TransferRequest:
-    """Open a request; an older open request for the same account is superseded."""
+async def create_request(account_id: str, from_chat: int, to_chat: int) -> tuple[TransferRequest, list[TransferRequest]]:
+    """Open a request. Returns it and the older open requests for the account it superseded."""
     pool = await get_pool()
     async with pool.acquire() as conn:
         async with conn.transaction():
-            await conn.execute(
+            superseded = await conn.fetch(
                 f"UPDATE {TABLE} SET decided_at = NOW(), decision = 'superseded' "
-                "WHERE account_id = $1::uuid AND decided_at IS NULL",
+                "WHERE account_id = $1::uuid AND decided_at IS NULL" + _RETURNING,
                 account_id,
             )
             row = await conn.fetchrow(
                 f"INSERT INTO {TABLE} (account_id, from_chat, to_chat) VALUES ($1::uuid, $2, $3)" + _RETURNING,
                 account_id, from_chat, to_chat,
             )
-    return _request(row)
+    return _request(row), [_request(r) for r in superseded]
 
 
 async def decide(request_id: str, from_chat: int, decision: str) -> Optional[TransferRequest]:
@@ -137,23 +140,34 @@ async def move_persona_mapping(account_id: str, from_chat: int, to_chat: int) ->
 
 
 async def perform_transfer(request: TransferRequest, email: Optional[str]) -> None:
-    """Fail-closed move: drop the old Telegram's access, move C, then grant B to the new Telegram."""
+    """Fail-closed move of the account from request.from_chat to request.to_chat (see the module doc)."""
     from db.queries import bot_profile
     from db.queries.identity import OryAccountAlreadyLinked, link_ory
-    from db.queries.login_link import clear_b, drop_gateway_tokens, forget_read_sync, sync_login_link
+    from db.queries.login_link import (
+        _CLEAR_B_IF, _write_b, chat_write_lock, clear_a, drop_gateway_tokens, forget_read_sync,
+        read_c_telegram, sync_login_link, token_account,
+    )
 
-    try:
-        await drop_gateway_tokens(request.from_chat)
-    except Exception as exc:
-        logger.warning("[LinkTransfer] old tokens not dropped (%s)", type(exc).__name__)
-    lock = await bot_profile.chat_lock(request.from_chat)
-    async with lock:
-        await clear_b(request.from_chat)
-    await move_persona_mapping(request.account_id, request.from_chat, request.to_chat)
-    try:
-        await link_ory(request.to_chat, request.account_id, email)
-    except OryAccountAlreadyLinked:
-        logger.warning("[LinkTransfer] index still held elsewhere; left to the sync")
+    _has_row, holder = await read_c_telegram(request.account_id)
+    if holder != request.from_chat:
+        raise TransferStateChanged()
+
+    first, second = sorted((request.from_chat, request.to_chat))
+    async with chat_write_lock(first), chat_write_lock(second):
+        lock = await bot_profile.chat_lock(request.from_chat)
+        async with lock:
+            if await token_account(request.from_chat) == request.account_id:
+                try:
+                    await drop_gateway_tokens(request.from_chat)
+                except Exception as exc:
+                    logger.warning("[LinkTransfer] old tokens not dropped (%s)", type(exc).__name__)
+            await _write_b(_CLEAR_B_IF, request.from_chat, request.account_id)
+            await move_persona_mapping(request.account_id, request.from_chat, request.to_chat)
+        await clear_a(request.from_chat)
+        try:
+            await link_ory(request.to_chat, request.account_id, email)
+        except OryAccountAlreadyLinked:
+            logger.warning("[LinkTransfer] index still held elsewhere; left to the sync")
     for chat in (request.from_chat, request.to_chat):
         forget_read_sync(chat)
         await sync_login_link(chat)
