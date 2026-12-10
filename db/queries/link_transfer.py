@@ -23,7 +23,6 @@ from db.connection import get_persona_pool, get_pool
 
 logger = logging.getLogger(__name__)
 
-TABLE = "development.link_transfer_requests"
 REQUEST_TTL_HOURS = 24
 DECIDED_RETENTION_DAYS = 30
 
@@ -68,12 +67,13 @@ async def create_request(account_id: str, from_chat: int, to_chat: int) -> tuple
     async with pool.acquire() as conn:
         async with conn.transaction():
             superseded = await conn.fetch(
-                f"UPDATE {TABLE} SET decided_at = NOW(), decision = 'superseded' "
+                "UPDATE development.link_transfer_requests SET decided_at = NOW(), decision = 'superseded' "
                 "WHERE account_id = $1::uuid AND decided_at IS NULL" + _RETURNING,
                 account_id,
             )
             row = await conn.fetchrow(
-                f"INSERT INTO {TABLE} (account_id, from_chat, to_chat) VALUES ($1::uuid, $2, $3)" + _RETURNING,
+                "INSERT INTO development.link_transfer_requests (account_id, from_chat, to_chat) "
+                "VALUES ($1::uuid, $2, $3)" + _RETURNING,
                 account_id, from_chat, to_chat,
             )
     return _request(row), [_request(r) for r in superseded]
@@ -84,10 +84,10 @@ async def decide(request_id: str, from_chat: int, decision: str) -> Optional[Tra
     pool = await get_pool()
     async with pool.acquire() as conn:
         row = await conn.fetchrow(
-            f"UPDATE {TABLE} SET decided_at = NOW(), decision = $3 "
+            "UPDATE development.link_transfer_requests SET decided_at = NOW(), decision = $3 "
             "WHERE id = $1::uuid AND from_chat = $2 AND decided_at IS NULL "
-            f"AND created_at > NOW() - INTERVAL '{REQUEST_TTL_HOURS} hours'" + _RETURNING,
-            request_id, from_chat, decision,
+            "AND created_at > NOW() - $4 * INTERVAL '1 hour'" + _RETURNING,
+            request_id, from_chat, decision, REQUEST_TTL_HOURS,
         )
     return _request(row) if row else None
 
@@ -96,7 +96,8 @@ async def close_request(request_id: str, decision: str) -> None:
     pool = await get_pool()
     async with pool.acquire() as conn:
         await conn.execute(
-            f"UPDATE {TABLE} SET decided_at = NOW(), decision = $2 WHERE id = $1::uuid AND decided_at IS NULL",
+            "UPDATE development.link_transfer_requests SET decided_at = NOW(), decision = $2 "
+            "WHERE id = $1::uuid AND decided_at IS NULL",
             request_id, decision,
         )
 
@@ -106,12 +107,13 @@ async def expire_due() -> list[TransferRequest]:
     pool = await get_pool()
     async with pool.acquire() as conn:
         rows = await conn.fetch(
-            f"UPDATE {TABLE} SET decided_at = NOW(), decision = 'expired' "
-            f"WHERE decided_at IS NULL AND created_at <= NOW() - INTERVAL '{REQUEST_TTL_HOURS} hours'"
-            + _RETURNING
+            "UPDATE development.link_transfer_requests SET decided_at = NOW(), decision = 'expired' "
+            "WHERE decided_at IS NULL AND created_at <= NOW() - $1 * INTERVAL '1 hour'" + _RETURNING,
+            REQUEST_TTL_HOURS,
         )
         await conn.execute(
-            f"DELETE FROM {TABLE} WHERE decided_at < NOW() - INTERVAL '{DECIDED_RETENTION_DAYS} days'"
+            "DELETE FROM development.link_transfer_requests WHERE decided_at < NOW() - $1 * INTERVAL '1 day'",
+            DECIDED_RETENTION_DAYS,
         )
     return [_request(row) for row in rows]
 

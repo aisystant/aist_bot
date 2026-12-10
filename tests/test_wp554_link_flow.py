@@ -788,9 +788,9 @@ def test_decide_is_atomic_and_bound_to_the_holder():
     import inspect
 
     source = _norm(inspect.getsource(link_transfer.decide))
-    assert "UPDATE development.link_transfer_requests" in source.replace("{TABLE}", "development.link_transfer_requests")
+    assert "UPDATE development.link_transfer_requests" in source
     assert "WHERE id = $1::uuid AND from_chat = $2 AND decided_at IS NULL" in source
-    assert "created_at > NOW() - INTERVAL" in source
+    assert "created_at > NOW() - $4 * INTERVAL '1 hour'" in source
     assert re.search(r"FOR UPDATE", inspect.getsource(link_transfer.move_persona_mapping))
 
 
