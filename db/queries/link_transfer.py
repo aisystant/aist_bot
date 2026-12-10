@@ -58,9 +58,6 @@ def _request(row) -> TransferRequest:
     )
 
 
-_RETURNING = " RETURNING id, account_id, from_chat, to_chat, created_at"
-
-
 async def create_request(account_id: str, from_chat: int, to_chat: int) -> tuple[TransferRequest, list[TransferRequest]]:
     """Open a request. Returns it and the older open requests for the account it superseded."""
     pool = await get_pool()
@@ -68,12 +65,14 @@ async def create_request(account_id: str, from_chat: int, to_chat: int) -> tuple
         async with conn.transaction():
             superseded = await conn.fetch(
                 "UPDATE development.link_transfer_requests SET decided_at = NOW(), decision = 'superseded' "
-                "WHERE account_id = $1::uuid AND decided_at IS NULL" + _RETURNING,
+                "WHERE account_id = $1::uuid AND decided_at IS NULL "
+                "RETURNING id, account_id, from_chat, to_chat, created_at",
                 account_id,
             )
             row = await conn.fetchrow(
                 "INSERT INTO development.link_transfer_requests (account_id, from_chat, to_chat) "
-                "VALUES ($1::uuid, $2, $3)" + _RETURNING,
+                "VALUES ($1::uuid, $2, $3) "
+                "RETURNING id, account_id, from_chat, to_chat, created_at",
                 account_id, from_chat, to_chat,
             )
     return _request(row), [_request(r) for r in superseded]
@@ -86,7 +85,8 @@ async def decide(request_id: str, from_chat: int, decision: str) -> Optional[Tra
         row = await conn.fetchrow(
             "UPDATE development.link_transfer_requests SET decided_at = NOW(), decision = $3 "
             "WHERE id = $1::uuid AND from_chat = $2 AND decided_at IS NULL "
-            "AND created_at > NOW() - $4 * INTERVAL '1 hour'" + _RETURNING,
+            "AND created_at > NOW() - $4 * INTERVAL '1 hour' "
+            "RETURNING id, account_id, from_chat, to_chat, created_at",
             request_id, from_chat, decision, REQUEST_TTL_HOURS,
         )
     return _request(row) if row else None
@@ -108,7 +108,8 @@ async def expire_due() -> list[TransferRequest]:
     async with pool.acquire() as conn:
         rows = await conn.fetch(
             "UPDATE development.link_transfer_requests SET decided_at = NOW(), decision = 'expired' "
-            "WHERE decided_at IS NULL AND created_at <= NOW() - $1 * INTERVAL '1 hour'" + _RETURNING,
+            "WHERE decided_at IS NULL AND created_at <= NOW() - $1 * INTERVAL '1 hour' "
+            "RETURNING id, account_id, from_chat, to_chat, created_at",
             REQUEST_TTL_HOURS,
         )
         await conn.execute(
