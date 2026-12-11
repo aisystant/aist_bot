@@ -807,6 +807,10 @@ async def handle_question_with_tools(
         return any(r in n for r in _READONLY_MARKERS)
 
     async def tool_executor(tool_name: str, tool_input: dict) -> str:
+        # The model can only execute tools offered for this consultation request.
+        if tool_name not in offered_tool_names:
+            return "Инструмент недоступен для этой консультации. Продолжи без него."
+
         async with span(f"tool.{tool_name}"):
             if not _is_cancel_safe(tool_name):
                 # без wait_for: нельзя отменять потенциально мутирующую операцию
@@ -895,6 +899,7 @@ async def handle_question_with_tools(
     # WP-330: max_tool_rounds 3→2. Pre-search knowledge_search уже выполнен (P3 inject),
     # большинство консультаций укладываются в 0-1 раунд. Force-text fallback
     # (clients/claude.py §9) гарантирует ответ при исчерпании раундов.
+    offered_tool_names = frozenset(tool["name"] for tool in tools)
     async with span("consultation.claude_with_tools", max_tool_rounds=2):
         answer = await claude.generate_with_tools(
             system_prompt=system_prompt,
