@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Carry the drift journal across trusted, serialized GitHub Actions runs.
 
-The immediately preceding executed run is authoritative, including failed
-runs. Missing evidence blocks observation rather than restarting the SLA.
+The last run that could have observed drift is authoritative, including a
+failed run. Missing evidence blocks observation rather than restarting the SLA.
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import zipfile
 from pathlib import Path
 
@@ -115,8 +116,55 @@ def unpack_state(archive: bytes, *, repository: str, run_id: int) -> bytes:
     return journal
 
 
+def failed_before_observation(prior: dict, jobs: dict) -> bool:
+    """Recognize only the trusted job's complete restore-failure sequence."""
+    entries = jobs.get("jobs", [])
+    if (
+        prior.get("conclusion") != "failure"
+        or prior.get("run_attempt") != 1
+        or jobs["total_count"] != 1
+        or len(entries) != 1
+    ):
+        return False
+    job = entries[0]
+    if (
+        job.get("run_id") != prior["id"]
+        or job.get("run_attempt") != 1
+        or job.get("name") != "Release drift observation"
+        or job.get("status") != "completed"
+        or job.get("conclusion") != "failure"
+    ):
+        return False
+    steps = job.get("steps") or []
+    if len(steps) != 12:
+        return False
+    setup = steps[2].get("name", "")
+    if not re.fullmatch(r"Run actions/setup-python@[0-9a-f]{40}", setup):
+        return False
+    expected = {
+        "Set up job": "success",
+        "Check out trusted observer": "success",
+        setup: "success",
+        "Restore previous journal": "failure",
+        "Observe both remote branches": "skipped",
+        "Seal valid journal even after an observation error": "skipped",
+        "Preserve authoritative journal": "skipped",
+        "Preserve report": "success",
+        "Enforce observation and 24-hour deadline": "failure",
+        f"Post {setup}": "skipped",
+        "Post Check out trusted observer": "success",
+        "Complete job": "success",
+    }
+    return all(
+        step.get("status") == "completed"
+        and (step.get("name"), step.get("conclusion")) == pair
+        for step, pair in zip(steps, expected.items(), strict=True)
+    )
+
+
 def previous_observation(prefix: str, current: dict, repository: str) -> dict | None:
     runs = []
+    skipped_restore_failures = 0
     for page in range(1, 11):
         batch = api(
             f"{prefix}/workflows/{current['workflow_id']}/runs?branch={TRUSTED_BRANCH}&per_page=100&page={page}"
@@ -144,8 +192,30 @@ def previous_observation(prefix: str, current: dict, repository: str) -> dict | 
             if never_started or activation_skipped:
                 prior["conclusion"] = "skipped"
                 continue
+            if failed_before_observation(prior, jobs):
+                evidence = api(f"{prefix}/runs/{prior['id']}/artifacts?per_page=100")
+                if evidence.get("total_count") != 0 or evidence.get("artifacts") != []:
+                    raise StateError(
+                        "Restore failure has unexpected or incomplete artifact evidence"
+                    )
+                skipped_restore_failures += 1
+                prior["conclusion"] = "skipped"
+                continue
+            if skipped_restore_failures:
+                # The branch-filtered API can omit deleted or unavailable runs.
+                # Never recover across a hole in the period being certified.
+                start, end = prior["run_number"], current["run_number"]
+                numbers = {
+                    r["run_number"] for r in runs if start <= r["run_number"] < end
+                }
+                if len(numbers) != end - start:
+                    raise StateError("Incomplete run history across restore failures")
             return prior
         if len(batch) < 100:
+            if skipped_restore_failures:
+                raise StateError(
+                    "Restore failures have no prior journal; manual recovery is required"
+                )
             return None
     raise StateError("Workflow history window exhausted")
 
@@ -178,12 +248,12 @@ def restore(directory: Path, *, bootstrap: bool, seed: Path | None = None) -> No
             raise StateError("Initial journal requires an explicit bootstrap dispatch")
         if seed is None or not seed.is_file():
             raise StateError("Bootstrap requires the reviewed migrated legacy journal")
-        validate_journal(seed)
         journal = seed.read_bytes()
     else:
-        artifacts = api(f"{prefix}/runs/{prior['id']}/artifacts?per_page=100")[
-            "artifacts"
-        ]
+        evidence = api(f"{prefix}/runs/{prior['id']}/artifacts?per_page=100")
+        artifacts = evidence["artifacts"]
+        if evidence["total_count"] != len(artifacts):
+            raise StateError("Previous observation artifact list is incomplete")
         matching = [item for item in artifacts if item["name"] == ARTIFACT]
         if len(matching) != 1 or matching[0]["expired"]:
             raise StateError("Previous observation has no unique unexpired journal")
@@ -191,9 +261,19 @@ def restore(directory: Path, *, bootstrap: bool, seed: Path | None = None) -> No
         if item["size_in_bytes"] > MAX_BYTES:
             raise StateError("Previous journal exceeds size limit")
         archive = api(f"{prefix}/artifacts/{int(item['id'])}/zip", binary=True)
+        if item.get("digest") != "sha256:" + hashlib.sha256(archive).hexdigest():
+            raise StateError("Previous journal archive checksum mismatch")
         journal = unpack_state(archive, repository=repository, run_id=prior["id"])
     directory.mkdir(parents=True, exist_ok=True)
-    (directory / JOURNAL).write_bytes(journal)
+    with tempfile.TemporaryDirectory(dir=directory) as staging:
+        candidate = Path(staging) / JOURNAL
+        candidate.write_bytes(journal)
+        validate_journal(candidate)
+        candidate.replace(directory / JOURNAL)
+    if prior:
+        print(
+            f"Restored journal from run {prior['id']} (sha256 {hashlib.sha256(journal).hexdigest()})"
+        )
 
 
 def seal(directory: Path) -> None:
