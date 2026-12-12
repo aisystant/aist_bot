@@ -62,9 +62,9 @@ def archive(journal=JOURNAL, **overrides):
     return stream.getvalue()
 
 
-def environment(monkeypatch):
+def environment(monkeypatch, run_id=30):
     monkeypatch.setenv("GITHUB_REPOSITORY", REPO)
-    monkeypatch.setenv("GITHUB_RUN_ID", "30")
+    monkeypatch.setenv("GITHUB_RUN_ID", str(run_id))
     monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "1")
 
 
@@ -126,11 +126,11 @@ def test_rerun_cannot_rewind_journal(monkeypatch):
 
 
 def test_initialization_requires_explicit_manual_dispatch(tmp_path, monkeypatch):
-    environment(monkeypatch)
+    environment(monkeypatch, run_id=10)
     monkeypatch.setattr(
         ci,
         "api",
-        lambda path: run(3) if path.endswith("runs/30") else {"workflow_runs": []},
+        lambda path: run(1) if path.endswith("runs/10") else {"workflow_runs": []},
     )
     with pytest.raises(ci.StateError, match="explicit bootstrap"):
         ci.restore(tmp_path, bootstrap=True)
@@ -215,6 +215,20 @@ def test_restore_walks_past_skipped_page(monkeypatch):
     assert ci.previous_observation("prefix", run(102), REPO)["run_number"] == 1
 
 
+@pytest.mark.parametrize("conclusion", ["success", "skipped"])
+def test_missing_run_blocks_recovery_without_a_known_restore_failure(
+    monkeypatch, conclusion
+):
+    def fake_api(path):
+        if "/jobs" in path:
+            return {"total_count": 1, "jobs": []}
+        return {"workflow_runs": [run(1, conclusion=conclusion)]}
+
+    monkeypatch.setattr(ci, "api", fake_api)
+    with pytest.raises(ci.StateError, match="Incomplete workflow run history"):
+        ci.previous_observation("prefix", run(3), REPO)
+
+
 def test_job_skipped_inside_successful_run_allows_bootstrap(monkeypatch):
     def fake_api(path):
         if "/jobs" in path:
@@ -252,13 +266,13 @@ def test_corrupted_journal_cannot_be_sealed(tmp_path, monkeypatch):
 
 
 def test_bootstrap_cannot_silently_start_without_legacy_journal(tmp_path, monkeypatch):
-    environment(monkeypatch)
+    environment(monkeypatch, run_id=10)
     monkeypatch.setattr(
         ci,
         "api",
         lambda path: (
-            run(3, event="workflow_dispatch")
-            if path.endswith("runs/30")
+            run(1, event="workflow_dispatch")
+            if path.endswith("runs/10")
             else {"workflow_runs": []}
         ),
     )
@@ -268,13 +282,13 @@ def test_bootstrap_cannot_silently_start_without_legacy_journal(tmp_path, monkey
 
 
 def test_bootstrap_preserves_reviewed_journal_bytes(tmp_path, monkeypatch):
-    environment(monkeypatch)
+    environment(monkeypatch, run_id=10)
     monkeypatch.setattr(
         ci,
         "api",
         lambda path: (
-            run(3, event="workflow_dispatch")
-            if path.endswith("runs/30")
+            run(1, event="workflow_dispatch")
+            if path.endswith("runs/10")
             else {"workflow_runs": []}
         ),
     )
@@ -358,6 +372,7 @@ def test_partial_jobs_are_not_skipped():
     [
         "no_anchor",
         "missing_run",
+        "other_branch",
         "unexpected_artifact",
         "bad_digest",
         "invalid_journal",
@@ -366,11 +381,12 @@ def test_partial_jobs_are_not_skipped():
     ],
 )
 def test_restore_across_gap_requires_complete_evidence(tmp_path, monkeypatch, problem):
-    environment(monkeypatch)
-    monkeypatch.setenv("GITHUB_RUN_ID", "50")
+    environment(monkeypatch, run_id=50)
     runs = [run(4, conclusion="failure"), run(3, conclusion="failure"), run(2)]
     if problem == "missing_run":
         runs.pop(1)
+    if problem == "other_branch":
+        runs[1] = run(3, head_branch="pilot", event="workflow_dispatch")
     if problem == "no_anchor":
         runs.pop()
     state = archive(journal=b"bad" if problem == "invalid_journal" else JOURNAL)
@@ -384,9 +400,16 @@ def test_restore_across_gap_requires_complete_evidence(tmp_path, monkeypatch, pr
         if path.endswith("runs/50"):
             return run(5, event="workflow_dispatch")
         if "/workflows/" in path:
-            return {"workflow_runs": runs}
+            return {
+                "workflow_runs": [
+                    run for run in runs
+                    if "branch=" not in path
+                    or run["head_branch"] == ci.TRUSTED_BRANCH
+                ]
+            }
         if "/jobs?" in path:
             number = int(path.split("/runs/")[1].split("/")[0])
+            assert problem != "other_branch" or number != 30
             return (
                 failed_restore_jobs(number)
                 if number != 20
@@ -413,7 +436,7 @@ def test_restore_across_gap_requires_complete_evidence(tmp_path, monkeypatch, pr
         }
 
     monkeypatch.setattr(ci, "api", fake_api)
-    if problem:
+    if problem not in {None, "other_branch"}:
         with pytest.raises(ci.StateError):
             ci.restore(tmp_path, bootstrap=True, seed=journal_path)
         assert journal_path.read_bytes() == b"untouched"

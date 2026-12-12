@@ -164,13 +164,26 @@ def failed_before_observation(prior: dict, jobs: dict) -> bool:
 
 def previous_observation(prefix: str, current: dict, repository: str) -> dict | None:
     runs = []
+    run_numbers = set()
+    workflow_id = current["workflow_id"]
+    first_contiguous_number = current["run_number"]
     skipped_restore_failures = 0
     for page in range(1, 11):
+        # GitHub numbers runs per workflow across all branches. Only trusted
+        # runs can supply a journal, but all branches contribute to continuity.
         batch = api(
-            f"{prefix}/workflows/{current['workflow_id']}/runs?branch={TRUSTED_BRANCH}&per_page=100&page={page}"
+            f"{prefix}/workflows/{workflow_id}/runs?per_page=100&page={page}"
         )["workflow_runs"]
         runs.extend(batch)
+        run_numbers.update(
+            run["run_number"] for run in batch if run["workflow_id"] == workflow_id
+        )
+        while first_contiguous_number > 1 and first_contiguous_number - 1 in run_numbers:
+            first_contiguous_number -= 1
         while (prior := preceding_run(runs, current, repository)) is not None:
+            if prior["run_number"] < first_contiguous_number:
+                # Another page may still supply a missing run.
+                break
             if prior.get("run_attempt", 1) != 1:
                 raise StateError(
                     "Prior observation was rerun; manual recovery is required"
@@ -201,17 +214,11 @@ def previous_observation(prefix: str, current: dict, repository: str) -> dict | 
                 skipped_restore_failures += 1
                 prior["conclusion"] = "skipped"
                 continue
-            if skipped_restore_failures:
-                # The branch-filtered API can omit deleted or unavailable runs.
-                # Never recover across a hole in the period being certified.
-                start, end = prior["run_number"], current["run_number"]
-                numbers = {
-                    r["run_number"] for r in runs if start <= r["run_number"] < end
-                }
-                if len(numbers) != end - start:
-                    raise StateError("Incomplete run history across restore failures")
             return prior
         if len(batch) < 100:
+            # With no usable archive, bootstrap requires evidence back to run 1.
+            if first_contiguous_number != 1:
+                raise StateError("Incomplete workflow run history")
             if skipped_restore_failures:
                 raise StateError(
                     "Restore failures have no prior journal; manual recovery is required"
