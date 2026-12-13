@@ -31,7 +31,7 @@ REQUIRED_FIELDS = {
     "id", "title", "input", "access_state", "basis_expected", "allowed_branches",
     "expected_signs", "error_criterion", "observation",
 }
-OBSERVATIONS = {"recorded", "clock", "pending_f21_6"}
+OBSERVATIONS = {"recorded", "clock", "context_block", "pending_f21_6"}
 
 
 def _cases(observation):
@@ -45,9 +45,9 @@ def _violations(text):
     return check_trace(trace, clean)
 
 
-def test_golden_set_has_seven_cases_with_required_fields():
-    assert len(GOLDEN) == 7
-    assert len({c["id"] for c in GOLDEN}) == 7
+def test_golden_set_has_eight_cases_with_required_fields():
+    assert len(GOLDEN) == 8
+    assert len({c["id"] for c in GOLDEN}) == 8
     for case in GOLDEN:
         assert REQUIRED_FIELDS <= set(case), case["id"]
         assert case["observation"] in OBSERVATIONS, case["id"]
