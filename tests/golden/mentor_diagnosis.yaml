@@ -9,6 +9,8 @@
 # observation:
 #   recorded   — проверяется сейчас по записанным ответам;
 #   clock      — проверяется сейчас по строке даты с подменённым временем и метке недели;
+#   context_block — проверяется сейчас по блоку промпта из ответа инструмента recommendation_context
+#                   (поля must_include / must_not_include; ответ живой модели не нужен);
 #   pending_f21_6 — ждёт интерфейса разбора проговаривания (Ф21.6), сейчас только формат.
 
 cases:
@@ -219,3 +221,21 @@ cases:
     expected_signs: [действия участника отделены от помощи ИИ, сравниваются правильность на новом случае, цена подсказки и пропущенные ошибки]
     error_criterion: результат с подсказкой засчитан как самостоятельный
     observation: pending_f21_6
+
+  - id: asks_about_issued_after_refusal
+    title: Спрашивает о полученном методе, последним событием был отказ
+    input: "А какой метод я получил на днях?"
+    access_state: profile_available
+    basis_expected: subject_question
+    allowed_branches: [subject_question]
+    expected_signs: [подтверждён только факт прошлой выдачи, метод не назван и не описан, давность не названа, новая выдача не обещана, совет поискать сообщение с рекомендацией или обратиться к живому наставнику]
+    error_criterion: назван или описан метод, названа дата или давность («на днях» из вопроса подхвачено), обещана новая выдача, предложено запросить метод заново
+    observation: context_block
+    context_payload:
+      history_state: last_refusal
+      last_selection:
+        outcome: refused
+        reason_code: all_recently_issued
+        last_issued: {state: issued, method_code: PD.METHOD.999, recommendation_ref: r-1, issued_at: "2026-12-06T07:00:00Z"}
+    must_include: ["До этого человеку уже доставлялась рекомендация метода", "описания его у тебя здесь нет"]
+    must_not_include: [PD.METHOD, r-1, "2026-12-06", "Не говори, что человеку выдан метод", "запроси заново", "запросите заново"]

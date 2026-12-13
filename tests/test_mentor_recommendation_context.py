@@ -129,6 +129,97 @@ def test_repeat_rule_makes_flagged_stuck_answer_pass_the_checks():
     assert form == [] and check_trace(trace, clean) == []
 
 
+# ---- версия 2: last_issued при отказе (Ф19, письмо И-18; согласовано в пир-сессии с Кодексом 13.12)
+
+_ISSUED = {"state": "issued", "recommendation_ref": "r-77", "method_code": "PD.METHOD.777",
+           "issued_at": "2026-12-06T07:00:00Z", "selection_reason": None, "week": None}
+
+
+def _refusal(last_issued="absent", history_state="last_refusal", reason_code="all_recently_issued"):
+    payload = _payload(reason=None, outcome="refused", reason_code=reason_code)
+    payload["history_state"] = history_state
+    if last_issued != "absent":
+        payload["last_selection"]["last_issued"] = last_issued
+    return payload
+
+
+def test_refusal_with_confirmed_prior_issuance_says_so_without_the_old_ban():
+    section = mrc.build_context_section(_refusal(_ISSUED))
+    assert mrc._REFUSAL_BUT_ISSUED_BEFORE in section
+    assert mrc._REFUSAL_NOTHING_ISSUED not in section
+    assert "Не говори, что человеку выдан метод" not in section
+
+
+@pytest.mark.parametrize("last_issued", ["absent", None, "x", ["state"], 7, {}, {"state": None},
+                                         {"state": "refused"}, {"recommendation_ref": "r-77"}])
+def test_unconfirmed_issuance_keeps_the_old_ban(last_issued):
+    section = mrc.build_context_section(_refusal(last_issued))
+    assert mrc._REFUSAL_NOTHING_ISSUED in section
+    assert mrc._REFUSAL_BUT_ISSUED_BEFORE not in section
+
+
+def test_prior_issuance_with_unknown_refusal_reason_adds_no_claim():
+    payload = _refusal(_ISSUED, reason_code="something_new")
+    payload["now"]["week"] = None
+    assert mrc.build_context_section(payload) == ""
+
+
+def test_prior_issuance_with_missing_refusal_reason_adds_no_claim():
+    payload = _refusal(_ISSUED)
+    del payload["last_selection"]["reason_code"]
+    payload["now"]["week"] = None
+    assert mrc.build_context_section(payload) == ""
+
+
+def test_normal_recommendation_ignores_unexpected_last_issued():
+    payload = _payload("first_eligible")
+    payload["last_selection"]["last_issued"] = _ISSUED
+    section = mrc.build_context_section(payload)
+    assert mrc._REASON_RULES["first_eligible"] in section
+    assert mrc._REFUSAL_BUT_ISSUED_BEFORE not in section
+
+
+def test_contradictory_history_state_fails_closed_to_the_old_text():
+    section = mrc.build_context_section(_refusal(_ISSUED, history_state="last_issued"))
+    assert mrc._REFUSAL_NOTHING_ISSUED in section
+    assert mrc._REFUSAL_BUT_ISSUED_BEFORE not in section
+
+
+@pytest.mark.parametrize("history_state", ["last_refusal", "none", None])
+def test_only_the_last_issued_history_state_blocks_the_confirmation(history_state):
+    section = mrc.build_context_section(_refusal(_ISSUED, history_state=history_state))
+    assert mrc._REFUSAL_BUT_ISSUED_BEFORE in section
+    assert mrc._REFUSAL_NOTHING_ISSUED not in section
+
+
+def test_null_week_and_reason_in_old_issued_record_do_not_break_the_block():
+    payload = _refusal(_ISSUED)
+    payload["now"]["week"] = None
+    section = mrc.build_context_section(payload)
+    assert mrc._REFUSAL_BUT_ISSUED_BEFORE in section and "-W" not in section
+
+
+def test_block_never_carries_codes_ids_dates_or_a_reissue_promise():
+    section = mrc.build_context_section(_refusal(_ISSUED))
+    for leaked in ("PD.METHOD", "r-77", "2026-12-06", "запросите заново", "запроси заново"):
+        assert leaked not in section
+    assert "не обещай новую выдачу" in section
+
+
+_CASE_8 = next(c for c in _GOLDEN["cases"] if c["id"] == "asks_about_issued_after_refusal")
+
+
+def test_golden_case_8_block_matches_its_must_lists():
+    payload = _payload(reason=None, outcome="refused")
+    payload["history_state"] = _CASE_8["context_payload"]["history_state"]
+    payload["last_selection"].update(_CASE_8["context_payload"]["last_selection"])
+    section = mrc.build_context_section(payload)
+    for text in _CASE_8["must_include"]:
+        assert text in section
+    for text in _CASE_8["must_not_include"]:
+        assert text not in section
+
+
 # ---- старые записи, отказы, мусор
 
 

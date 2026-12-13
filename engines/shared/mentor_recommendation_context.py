@@ -9,6 +9,8 @@ WP-498 Ф19 — контекст выбора метода для Наставн
   repeat_not_mastered     -> stuck, но только с флагом неуверенности.
 В блок попадают только значения из закрытых перечней; коды методов и идентификаторы
 записей модели не передаются (код метода запрещён в ответе участнику).
+При отказе версия 2 инструмента кладёт рядом последнюю выданную рекомендацию (last_issued): тогда
+подтверждается только факт прошлой выдачи, без названия метода, кода и давности.
 Любой сбой — блока нет, ответ Наставника идёт как раньше.
 """
 
@@ -44,6 +46,35 @@ _REASON_RULES = {
 }
 
 
+_REFUSAL_NOTHING_ISSUED = (
+    "Последний запрос метода закончился отказом: подходящий метод не выдан. "
+    "Не говори, что человеку выдан метод."
+)
+# Версия 2 инструмента (И-18): при отказе рядом лежит последняя доставленная рекомендация.
+# Подтверждаем только факт прошлой выдачи: названия, кода, давности и обещания новой выдачи нет.
+# Кодекс (пир-сессия 13.12): «запросить заново» запрещено, оно читается как обход отказа.
+_REFUSAL_BUT_ISSUED_BEFORE = (
+    "Последний запрос метода закончился отказом: новый метод не выдан. "
+    "До этого человеку уже доставлялась рекомендация метода. Можно подтверждать только факт "
+    "прежней выдачи; не называй и не описывай метод, не сообщай его код или идентификатор, "
+    "не утверждай, когда он был выдан, не обещай новую выдачу. Если спросят, какой это метод: "
+    "скажи, что описания его у тебя здесь нет, и предложи поискать сообщение с рекомендацией; "
+    "если не найдётся, предложи обратиться к живому наставнику."
+)
+
+
+def _was_issued_before(payload: dict, selection: dict) -> bool:
+    """Подтверждена ли прошлая выдача: только при отказе и записи last_issued со state=issued.
+
+    Всё прочее (нет поля, null, не словарь, другой state, противоречие с history_state)
+    считается «выдачи не подтверждено» и даёт прежний безопасный текст.
+    """
+    if payload.get("history_state") == "last_issued":
+        return False  # по контракту при таком состоянии поля нет; пришло — данным не верим
+    last_issued = selection.get("last_issued")
+    return isinstance(last_issued, dict) and last_issued.get("state") == "issued"
+
+
 def build_context_section(payload: Optional[dict]) -> str:
     """Блок промпта по ответу инструмента; пустая строка, если сказать нечего."""
     if not isinstance(payload, dict):
@@ -56,10 +87,8 @@ def build_context_section(payload: Optional[dict]) -> str:
     if selection.get("outcome") == "refused":
         refusal = selection.get("reason_code")
         if refusal in REFUSAL_REASONS:
-            lines.append(
-                "Последний запрос метода закончился отказом: подходящий метод не выдан. "
-                "Не говори, что человеку выдан метод."
-            )
+            issued_before = _was_issued_before(payload, selection)
+            lines.append(_REFUSAL_BUT_ISSUED_BEFORE if issued_before else _REFUSAL_NOTHING_ISSUED)
     elif selection.get("outcome") == "recommendation" and reason in SELECTION_REASONS:
         lines.append(_REASON_RULES[reason])
     week = (payload.get("now") or {}).get("week") if isinstance(payload.get("now"), dict) else None
