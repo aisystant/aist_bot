@@ -199,6 +199,13 @@ def test_null_week_and_reason_in_old_issued_record_do_not_break_the_block():
     assert mrc._REFUSAL_BUT_ISSUED_BEFORE in section and "-W" not in section
 
 
+def test_prior_issuance_is_mentioned_only_when_the_person_asks_about_it():
+    # живая проверка 13.12: на «с чего начать» Наставник сам заговорил о прежней рекомендации
+    section = mrc.build_context_section(_refusal(_ISSUED))
+    assert "только если человек сам спрашивает о ранее полученном методе" in section
+    assert "на любой другой вопрос о прежней выдаче не заговаривай" in section
+
+
 def test_block_never_carries_codes_ids_dates_or_a_reissue_promise():
     section = mrc.build_context_section(_refusal(_ISSUED))
     for leaked in ("PD.METHOD", "r-77", "2026-12-06", "запросите заново", "запроси заново"):
