@@ -19,6 +19,12 @@ from db.connection import get_learning_pool
 MANDATORY_SLOTS = ["cp.rhy", "cp.wld", "cp.skl", "cp.int", "cp.agt"]  # WP-370: align with PD.FORM.089 v5.0 (17 мая 2026) — cp.iwe → informational
 CP_TTL_DAYS = 180
 
+# Required item of stage 4 checked by the Diagnost (program model, levels/L4.yaml «Человеку нравится
+# то, чем он занимается»; WP-602 Ф17, pilot 16.12.2026). Asked only to those who reach stage 4;
+# an answer below ATTITUDE_PASS keeps the stage at 3. Not asked (old records) — no cap.
+ATTITUDE_SLOT = "cp.att"
+ATTITUDE_PASS = 4
+
 # Stage names by language: single source for /progress, /diagnose and the progress widget.
 STAGE_NAMES = {
     "ru": {1: "Случайный", 2: "Практикующий", 3: "Систематический", 4: "Дисциплинированный", 5: "Проактивный"},
@@ -38,6 +44,7 @@ SLOT_NAMES_RU = {
     "cp.iwe": "рабочая среда и инструменты",
     "cp.int": "системное мышление",
     "cp.agt": "агентность и инициатива",
+    "cp.att": "отношение к своему делу",
 }
 
 
@@ -144,6 +151,10 @@ def compute_cp_stage(cp_scores: dict) -> dict:
     floor = min(vals.values())
     stage = min(floor, SELF_ASSESSMENT_STAGE_CAP)
     bottleneck = 'none' if stage >= 4 else min(vals, key=vals.get)
+    attitude = cp_scores.get(ATTITUDE_SLOT)
+    if stage >= 4 and attitude is not None and int(attitude) < ATTITUDE_PASS:
+        # Stage 4 is not assigned without its required item; nor is a stage-5 candidate.
+        stage, bottleneck, floor = 3, ATTITUDE_SLOT, 3
     return {
         "stage": stage,
         "bottleneck_slot": bottleneck,

@@ -28,6 +28,7 @@ from aiogram.types import (
 )
 
 from db.queries.cp_assessment import (
+    ATTITUDE_SLOT,
     MANDATORY_SLOTS,
     CP_TTL_DAYS,
     PROGRAM_STAGE_LABELS,
@@ -66,6 +67,7 @@ class DiagnoseStates(StatesGroup):
     q5 = State()
     q6 = State()  # Phase 1 cp.iwe (informational, last question)
     clarify = State()  # Phase 2: one clarifying question on the mandatory bottleneck
+    attitude = State()  # Stage 4 required item, asked only to those who reach stage 4 (WP-602 Ф17)
 
 
 # ── Вопросы FORM.089 §6.1 ─────────────────────────────────────────────────────
@@ -241,6 +243,20 @@ PHASE2_QUESTIONS = {
             4: "Всегда беру ответственность",
             5: "Задаю планку для других",
         },
+    },
+}
+
+# Required item of stage 4 (program model, levels/L4.yaml; WP-602 Ф17, pilot 16.12.2026): the only
+# check question; asked only when the answers reach stage 4, an answer below 4 keeps the stage at 3.
+ATTITUDE_QUESTION = {
+    "slot": ATTITUDE_SLOT,
+    "text": "🔍 <b>Ещё один вопрос</b>\n\nНравится ли вам то, чем вы сейчас занимаетесь?",
+    "labels": {
+        1: "Нет, тяготит",
+        2: "Скорее нет",
+        3: "Когда как",
+        4: "В основном нравится",
+        5: "Нравится, это моё дело",
     },
 }
 
@@ -658,7 +674,7 @@ async def _process_answer(callback: CallbackQuery, state: FSMContext, q_idx: int
             await state.set_state(DiagnoseStates.clarify)
             await send_diagnostic_question(callback.message, p2q, 99)
         else:
-            await _finish_diagnose(callback.message, state)
+            await _ask_attitude_or_finish(callback.message, state, scores)
 
 
 @diagnose_router.callback_query(DiagnoseStates.q1, F.data.startswith(CB_PREFIX + ":"))
@@ -726,6 +742,42 @@ async def answer_clarify(callback: CallbackQuery, state: FSMContext) -> None:
     except Exception:
         pass
 
+    await _ask_attitude_or_finish(callback.message, state, scores)
+
+
+async def _ask_attitude_or_finish(message: Message, state: FSMContext, scores: dict) -> None:
+    """The stage-4 check question goes only to those whose answers reach stage 4."""
+    if ATTITUDE_SLOT not in scores and compute_cp_stage(scores)["stage"] >= 4:
+        await state.set_state(DiagnoseStates.attitude)
+        await send_diagnostic_question(message, ATTITUDE_QUESTION, 98)
+        return
+    await _finish_diagnose(message, state)
+
+
+@diagnose_router.callback_query(DiagnoseStates.attitude, F.data.startswith(CB_PREFIX + ":"))
+async def answer_attitude(callback: CallbackQuery, state: FSMContext) -> None:
+    """Stage 4 required item: the answer is stored as its own slice and counted as a question."""
+    parts = callback.data.split(":")
+    if len(parts) < 4 or parts[1] != ATTITUDE_SLOT:
+        await callback.answer()
+        return
+    try:
+        val = int(parts[2])
+    except ValueError:
+        await callback.answer()
+        return
+
+    await callback.answer()
+    data = await state.get_data()
+    scores = {**data.get("scores", {}), ATTITUDE_SLOT: val}
+    await state.update_data(scores=scores, q_count=data.get("q_count", 0) + 1)
+    try:
+        await callback.message.edit_text(
+            callback.message.text + f"\n\n✅ Ваш ответ: {val} — {ATTITUDE_QUESTION['labels'].get(val, val)}",
+            parse_mode="HTML",
+        )
+    except Exception:
+        logger.debug("[diagnose] could not mark the attitude answer (chat=%s)", callback.message.chat.id)
     await _finish_diagnose(callback.message, state)
 
 
