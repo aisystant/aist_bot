@@ -848,6 +848,38 @@ async def _fallback_engagement(chat_id: int) -> dict | None:
 
 
 
+_DEGREE_READ_SECONDS = 3
+
+
+async def _basic_stage_line(chat_id: int, lang: str) -> str | None:
+    """Stage line for /me below T3 (WP-602 Ф17): after /diagnose a newcomer sees the stage here too.
+
+    Same order of sources as every profile screen (core/learner_stage.py). Without a readable
+    qualification the line is skipped: «Работник» and above have no stage, and a failed read
+    must not show one to them.
+    """
+    from clients.gateway_mcp import gateway_mcp
+
+    degree = None
+    if gateway_mcp.is_connected(chat_id):
+        try:
+            degree = await asyncio.wait_for(gateway_mcp.dt_read_degree(chat_id), _DEGREE_READ_SECONDS)
+        except Exception as e:
+            logger.warning("[/me] qualification read failed, no stage line (chat=%s): %r", chat_id, e)
+            return None
+    sources = await load_stage_sources(None, degree, chat_id)
+    info = learner_stage(None, degree, sources, datetime.now(timezone.utc))
+    return f"⚡ {t('twin.stage_label', lang)}: {stage_text(info, lang)}" if info else None
+
+
+def _with_stage_line(dashboard: str, stage_line: str | None) -> str:
+    """Put the stage line right under the dashboard title."""
+    if not stage_line:
+        return dashboard
+    title, _, rest = dashboard.partition("\n")
+    return f"{title}\n\n{stage_line}{rest}"
+
+
 def _build_me_t2_dashboard(intern: dict, activity: dict, learning: dict) -> str:
     """Dashboard для T2 (подписка, без ЦД): активность + обучение."""
     name = (intern or {}).get('name', '') or 'Участник'
@@ -1027,6 +1059,7 @@ async def cmd_me(message: Message):
         if not total and not streak:
             lines.append("\n💡 Начните с /learn или /feed, чтобы увидеть свой прогресс.")
         dashboard = '\n'.join(lines)
+    dashboard = _with_stage_line(dashboard, await _basic_stage_line(telegram_user_id, lang))
 
     keyboard = _build_me_keyboard(tier)
     try:
