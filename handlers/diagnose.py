@@ -36,7 +36,6 @@ from db.queries.cp_assessment import (
     get_latest_cp_assessment,
     compute_cp_stage,
     describe_bottleneck,
-    admission_note,
     qualification_programme,
     stage5_signs,
 )
@@ -251,18 +250,49 @@ MIN_ANCHORS = len(MANDATORY_SLOTS)
 # Человеко-читаемые имена ступеней (единый словарь — db/queries/cp_assessment.py)
 STAGE_NAMES = CP_STAGE_NAMES["ru"]
 
-SELF_ASSESSMENT_NOTE = "Это самооценка: ступень подтверждают наставник или расчёт по данным вашей активности."
+# Pilot 16.12.2026 (WP-602 Ф17): the main assessment is the calculation by activity; the diagnosis is a quick start.
+# A qualified person has no stage: the note speaks about the learner-role result only.
+QUALIFIED_SELF_ASSESSMENT_NOTE = "Это самооценка: ступень подтверждают наставник или расчёт по данным вашей активности."
+SELF_ASSESSMENT_NOTE = ("Это быстрая самооценка. Основную оценку ступени делает расчёт по вашим действиям "
+                        "и рабочим продуктам: если он покажет больше — возьмём большее и скажем, в чём разница.")
 
 
-def _program_line(stage: int) -> str:
-    """Recommended programme stage for a learner by the admission table (WP-385 Ф18)."""
-    code = program_stage_for(stage)
-    if code == "РР":
-        return (f"Следующая программа: <b>{PROGRAM_STAGE_LABELS[code]}</b>\n"
-                f"Следующие роли: <b>{NEXT_ROLES_HINT}</b>")
-    line = f"Подходящий этап программы «Личное развитие»: <b>{PROGRAM_STAGE_LABELS[code]}</b>"
-    note = admission_note(stage)
-    return f"{line}\n{note}" if note else line
+async def _level_card(chat_id: int, stage: int) -> dict | None:
+    """The program's card of the stage from the platform (WP-602 Ф17); None → result without the card."""
+    from clients.gateway_mcp import gateway_mcp
+
+    try:
+        answer = await gateway_mcp.get_level_card(chat_id, stage)
+    except Exception as e:
+        logger.warning("[diagnose] level card call failed (chat=%s): %r", chat_id, e)
+        return None
+    if not isinstance(answer, dict) or not isinstance(answer.get("card"), dict):
+        if answer is not None:
+            logger.warning("[diagnose] unexpected level card answer (chat=%s): %r", chat_id, answer)
+        return None
+    return answer
+
+
+def _card_parts(answer: dict) -> list[str]:
+    """Who is on the stage, the first stuck point with its hint, what the next stage needs, the practicum."""
+    card = answer["card"]
+    esc = html.escape
+    parts = [f"Кто на этой ступени: {esc(card['who'])}"]
+    if card.get("stuck"):
+        stuck = card["stuck"][0]
+        parts.append(f"Где чаще всего застревают ({esc(stuck['number'])}): {esc(stuck['sign'])}\n"
+                     f"Подсказка: {esc(stuck['hint'])}")
+    following = answer.get("next")
+    if following:
+        own = [item for item in following.get("required") or [] if item.get("stage") == following["stage"]]
+        if own:
+            items = "\n".join(f"• {esc(item['name'])}" for item in own)
+            parts.append(f"Чтобы перейти на ступень {following['stage']} «{esc(following['name'])}», нужно:\n{items}")
+    practicum = card.get("practicum")
+    if practicum:
+        parts.append(f"Рядом практикум с наставником {esc(practicum['code'])} «{esc(practicum['name'])}» — "
+                     "по желанию, ступень считается и без него.")
+    return parts
 
 
 def _qualified_result(qualification: str, stage: int, bottleneck: str | None, no_gaps: bool) -> str:
@@ -285,10 +315,10 @@ def _qualified_result(qualification: str, stage: int, bottleneck: str | None, no
         role += f", слабее всего — {describe_bottleneck(bottleneck)}"
     label = PROGRAM_STAGE_LABELS[program_stage_for(stage)]
     if stage == 4:
-        role += (f". Можно также пройти этап программы «Личное развитие»: <b>{label}</b>. "
+        role += (f". Можно также пройти практикум программы «Личное развитие»: <b>{label}</b>. "
                  "Нужно ли, подскажет консультация в IWE или у наставника.")
     else:
-        role += f". Поэтому вам рекомендуется также пройти этап программы «Личное развитие»: <b>{label}</b>."
+        role += f". Поэтому вам рекомендуется также практикум программы «Личное развитие»: <b>{label}</b>."
     return f"{head}\n\n{role}"
 
 # strftime('%B') зависит от locale процесса (не задан на проде → английские имена
@@ -303,11 +333,6 @@ _MONTH_NAMES_RU = {
 
 def _format_month_year_ru(dt: datetime) -> str:
     return f"{_MONTH_NAMES_RU[dt.month]} {dt.year}"
-
-
-# WP-371: следующие роли траектории Ученик → Интеллектуал → Профессионал → Исследователь → Просветитель.
-# Показывается только на ст. 5 (Проактивный), когда ЛР завершена и следующая программа — РР.
-NEXT_ROLES_HINT = "Интеллектуал → Профессионал"
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -455,39 +480,34 @@ async def _qualification(chat_id: int) -> str | None:
     return value
 
 
-def _stage_line(stage: int) -> str:
-    stage_name = STAGE_NAMES.get(stage, f"Ступень {stage}")
-    return f"Ступень: <b>{stage_name} ({stage} из 5)</b>"
-
-
 STAGE5_HINT = ("По вашим ответам у вас есть признаки пятой ступени. Её не присваивают по одной "
                "самооценке: подтверждение — через наставника или по данным вашей активности.")
 
 
-def _learner_result(stage: int, bottleneck: str | None, stage5_candidate: bool) -> str:
-    # WP-370: bottleneck = None или 'none' при stage ≥ 4 → нет узких мест.
-    if bottleneck is None or bottleneck == 'none':
-        priority_line = "Узких мест нет — поддерживайте темп и берите следующие ступени."
-    else:
-        priority_line = f"Приоритет роста: {describe_bottleneck(bottleneck)}"
-    program_line = _program_line(stage)
+def _learner_result(stage: int, bottleneck: str | None, stage5_candidate: bool, level_card: dict | None) -> str:
+    """Stage by the program's level card (WP-602 Ф17); without the card — the stage and the weakest slice."""
+    name = STAGE_NAMES.get(stage, f"Ступень {stage}")
+    parts = [f"Ваша ступень: <b>{stage} «{name}»</b> — самооценка по диагностике"]
     if stage5_candidate:
-        program_line = f"{STAGE5_HINT}\n\n{program_line}"
-    return f"{_stage_line(stage)}\n\n{priority_line}\n\n{program_line}"
+        parts.append(STAGE5_HINT)
+    if level_card:
+        parts.extend(_card_parts(level_card))
+    elif bottleneck and bottleneck != "none":
+        parts.append(f"Слабее всего: {describe_bottleneck(bottleneck)}")
+    return "\n\n".join(parts)
 
 
 def _result_body(stage: int, bottleneck: str | None, stage5_candidate: bool,
-                 qualification: str | None) -> str:
+                 qualification: str | None, level_card: dict | None = None) -> str:
     """stage5_candidate: all fives in a self-assessment capped below stage 5."""
     if qualification:
         body = _qualified_result(qualification, stage, bottleneck, no_gaps=stage5_candidate or stage >= 5)
-    else:
-        body = _learner_result(stage, bottleneck, stage5_candidate)
-    return f"{body}\n\n{SELF_ASSESSMENT_NOTE}"
+        return f"{body}\n\n{QUALIFIED_SELF_ASSESSMENT_NOTE}"
+    return f"{_learner_result(stage, bottleneck, stage5_candidate, level_card)}\n\n{SELF_ASSESSMENT_NOTE}"
 
 
 def _format_result(profile: dict, valid_until_iso: str | None, qualification: str | None = None,
-                   *, unsaved: bool = False) -> str:
+                   *, unsaved: bool = False, level_card: dict | None = None) -> str:
     valid_str = ""
     if valid_until_iso:
         try:
@@ -497,7 +517,7 @@ def _format_result(profile: dict, valid_until_iso: str | None, qualification: st
             pass
 
     body = _result_body(profile["stage"], profile["bottleneck_slot"],
-                        bool(profile.get("stage5_candidate")), qualification)
+                        bool(profile.get("stage5_candidate")), qualification, level_card)
     # WP-578 F29 p.8 (b): a result the platform did not store must not read as saved.
     title = "Результаты диагностики (пока не сохранены)" if unsaved else "Результаты диагностики"
     return f"📊 <b>{title}</b>\n\n{body}{valid_str}"
@@ -528,9 +548,10 @@ async def cmd_diagnose(message: Message, state: FSMContext) -> None:
             if age_days < DIAGNOSE_COOLDOWN_DAYS:
                 async with keep_typing(message):
                     qualification = await _qualification(chat_id)
+                    card = None if qualification else await _level_card(chat_id, existing["stage"])
                 body = _result_body(existing["stage"], existing.get("bottleneck_slot"),
                                     stage5_signs(existing["stage"], existing.get("cp_scores")),
-                                    qualification)
+                                    qualification, card)
                 force_kb = InlineKeyboardMarkup(inline_keyboard=[[
                     InlineKeyboardButton(text="🔄 Повторить сейчас", callback_data=CB_FORCE_RESTART)
                 ]])
@@ -963,9 +984,10 @@ async def _save_attempt(message: Message, state: FSMContext, *, first_pass: bool
             valid_until = (
                 datetime.fromisoformat(pending["occurred_at"]) + timedelta(days=CP_TTL_DAYS)
             ).isoformat()
+        card = None if pending.get("qualification") else await _level_card(message.chat.id, profile["stage"])
         await message.answer(
             _format_result(profile, valid_until, pending.get("qualification"),
-                           unsaved=outcome in _LOGIN_OUTCOMES),
+                           unsaved=outcome in _LOGIN_OUTCOMES, level_card=card),
             parse_mode="HTML",
         )
 

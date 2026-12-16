@@ -1386,6 +1386,17 @@ class GatewayMCPClient:
                                   timeout=5, best_effort=True)
         return self._parse_text_content(result)
 
+    async def get_level_card(self, telegram_user_id: int, stage: int) -> Optional[dict]:
+        """Level card of the personal development program (WP-602 Ф17, learning-context-service).
+
+        Returns {source, card, next} — program content, nothing about the person — or None when
+        the call failed or the person has no gateway token. Best effort, like get_my_stage:
+        the diagnosis result is shown without the card rather than delayed.
+        """
+        result = await self._call("learning_ctx_get_level_card", {"stage": stage},
+                                  telegram_user_id=telegram_user_id, timeout=5, best_effort=True)
+        return self._parse_text_content(result)
+
     async def request_equipment_upgrade(
         self,
         telegram_user_id: int,

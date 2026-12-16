@@ -292,7 +292,7 @@ def test_diagnose_result_shows_qualification_instead_of_stage():
 def test_diagnose_result_keeps_stage_without_qualification():
     from handlers.diagnose import _format_result
 
-    assert "Ступень: <b>Проактивный (5 из 5)</b>" in _format_result(_DIAG, None)
+    assert "Ваша ступень: <b>5 «Проактивный»</b> — самооценка по диагностике" in _format_result(_DIAG, None)
 
 
 # Pilot 15.11.2026 (WP-385 Ф18): the programme of a qualified person comes from the qualification;
@@ -322,8 +322,8 @@ def test_worker_with_learner_gap_gets_work_programme_and_learner_stage():
 
     assert "Для вашей квалификации рекомендуется программа «Рабочее развитие»." in text
     assert ("Однако диагностика по роли Ученика показала, что у вас ступень 2 «Практикующий», "
-            "слабее всего — регулярность и ритм занятий. Поэтому вам рекомендуется также пройти "
-            "этап программы «Личное развитие»: <b>S1 «Собранность» — от туриста к строителю</b>.") in text
+            "слабее всего — регулярность и ритм занятий. Поэтому вам рекомендуется также "
+            "практикум программы «Личное развитие»: <b>S1 «Собранность» — от туриста к строителю</b>.") in text
     assert "Это самооценка" in text
 
 
@@ -331,7 +331,7 @@ def test_qualified_stage_four_may_take_s3_after_consultation():
     text = _qualified(4, "none", qualification="Мастер")
 
     assert "«Исследовательское развитие» или следующий круг «Рабочего развития»" in text
-    assert "Можно также пройти этап программы «Личное развитие»: <b>S3 «Системность»" in text
+    assert "Можно также пройти практикум программы «Личное развитие»: <b>S3 «Системность»" in text
     assert "консультация в IWE или у наставника" in text
 
 
@@ -347,13 +347,48 @@ def test_unknown_qualification_name_is_left_to_mentor():
     assert "рекомендуется программа та" not in text
 
 
-def test_learner_stage_four_offers_s3_or_work_development():
+# WP-602 Ф17 (pilot 16.12.2026): the learner result follows the program's level card from the platform.
+_CARD = {
+    "source": {"repo": "MimEcoSys/Programs", "path": "personal-development/model", "commit": "c" * 40},
+    "card": {
+        "stage": 2, "name": "Практикующий", "who": "Держит внимание на развитии и делает что-то регулярно.",
+        "stuck": [{"number": "2.1", "sign": "Продукты не закрываются", "hint": "Стоп-лист", "status": "готовится"},
+                  {"number": "2.2", "sign": "План вытеснен", "hint": "Свой слот", "status": "готовится"}],
+        "practicum": {"code": "S1", "name": "Собранность", "tagline": "t", "format": "f"},
+    },
+    "next": {"stage": 3, "name": "Систематический", "required": [
+        {"stage": 2, "name": "Слот держится", "kind": "рабочий продукт", "checked_by": ["x"], "evidence": "e"},
+        {"stage": 3, "name": "Список рабочих продуктов <актуален>", "kind": "рабочий продукт",
+         "checked_by": ["x"], "evidence": "e"},
+    ]},
+}
+
+
+def test_learner_result_follows_the_level_card():
+    from handlers.diagnose import SELF_ASSESSMENT_NOTE, _format_result
+
+    text = _format_result({"stage": 2, "bottleneck_slot": "cp.rhy", "stage5_candidate": False}, None,
+                          level_card=_CARD)
+
+    assert "Ваша ступень: <b>2 «Практикующий»</b> — самооценка по диагностике" in text
+    assert "Кто на этой ступени: Держит внимание" in text
+    assert "Где чаще всего застревают (2.1): Продукты не закрываются\nПодсказка: Стоп-лист" in text
+    assert "(2.2)" not in text                                   # only the first stuck point
+    assert "Чтобы перейти на ступень 3 «Систематический», нужно:\n• Список рабочих продуктов &lt;актуален&gt;" in text
+    assert "Слот держится" not in text                           # items of lower stages are not repeated
+    assert "практикум с наставником S1 «Собранность» — по желанию" in text
+    assert text.rstrip().endswith(SELF_ASSESSMENT_NOTE)
+    assert "этап" not in text and "Приоритет роста" not in text
+
+
+def test_learner_result_without_card_shows_stage_and_weakest_slice():
     from handlers.diagnose import _format_result
 
-    text = _format_result({"stage": 4, "bottleneck_slot": "none", "stage5_candidate": False}, None)
+    text = _format_result({"stage": 2, "bottleneck_slot": "cp.rhy", "stage5_candidate": False}, None)
 
-    assert "S3 «Системность»" in text and "Можно и сразу перейти к программе «Рабочее развитие»." in text
-    assert "консультация в IWE или у наставника" in text
+    assert "Ваша ступень: <b>2 «Практикующий»</b>" in text
+    assert "Слабее всего: регулярность и ритм занятий" in text
+    assert "S1" not in text and "этап" not in text
 
 
 def test_learner_role_has_no_gaps_and_stage5_signs():
@@ -371,6 +406,7 @@ async def _fresh_screen(monkeypatch, existing, qualification):
     existing = {"assessed_at": datetime.now(timezone.utc).isoformat(), **existing}
     monkeypatch.setattr(diag, "get_latest_cp_assessment", AsyncMock(return_value=existing))
     monkeypatch.setattr(diag, "_qualification", AsyncMock(return_value=qualification))
+    monkeypatch.setattr(diag, "_level_card", AsyncMock(return_value=None))
     monkeypatch.setattr("helpers.dual_write.resolve_ory_id_from_chat", AsyncMock(return_value="acc"))
     message = MagicMock()
     message.chat.id = 42
@@ -383,7 +419,7 @@ async def _fresh_screen(monkeypatch, existing, qualification):
 async def test_fresh_screen_stored_stage_five_learner_has_no_stage5_hint(monkeypatch):
     text = await _fresh_screen(monkeypatch, {"stage": 5, "bottleneck_slot": "none", "cp_scores": _FIVES}, None)
 
-    assert "Проактивный (5 из 5)" in text and "признаки пятой ступени" not in text
+    assert "5 «Проактивный»" in text and "признаки пятой ступени" not in text
 
 
 async def test_fresh_screen_qualified_all_fives_has_no_gaps(monkeypatch):

@@ -81,6 +81,7 @@ def gateway(token_ory_id=ACCOUNT, connected=True, result=None, last_error="ok"):
     gw.token_ory_id = AsyncMock(return_value=token_ory_id)
     gw.is_connected = MagicMock(return_value=connected)
     gw.record_cp_assessment = AsyncMock(return_value=result)
+    gw.get_level_card = AsyncMock(return_value=None)
     gw.last_call_error = last_error
     return gw
 
@@ -162,7 +163,7 @@ class TestFinishDiagnose:
         sync.assert_awaited_once_with(ACCOUNT, 3)
         bridge.assert_awaited_once()
         shown = texts(message)
-        assert len(shown) == 1 and "Результаты диагностики" in shown[0] and "Ступень" in shown[0]
+        assert len(shown) == 1 and "Результаты диагностики" in shown[0] and "Ваша ступень" in shown[0]
 
     async def test_direct_writer_is_not_imported_by_handler(self):
         assert not hasattr(diagnose, "save_cp_assessment")
@@ -497,7 +498,29 @@ class TestQualificationInsteadOfStage:
         gw.dt_read_degree = AsyncMock(side_effect=TimeoutError("down"))
         message, _, _ = await run_finish(state, gw)
 
-        assert "Ступень" in texts(message)[0]
+        assert "Ваша ступень" in texts(message)[0]
+
+
+class TestLevelCardOnResult:
+    """WP-602 Ф17: the saved result shows the program's card of the stage from the platform."""
+
+    async def test_saved_result_shows_the_card_of_the_computed_stage(self):
+        state = FakeState(finished_data())
+        gw = gateway(result=ok_result())
+        gw.get_level_card = AsyncMock(return_value={
+            "source": {"commit": "c" * 40},
+            "card": {"stage": 3, "name": "Систематический", "who": "Ежедневный слот развития.",
+                     "stuck": [{"number": "3.1", "sign": "Ждёт поручения", "hint": "Выбрать адресата"}],
+                     "practicum": None},
+            "next": None,
+        })
+        message, _, _ = await run_finish(state, gw)
+
+        shown = texts(message)[0]
+        stage = gw.get_level_card.await_args.args[1]
+        assert f"Ваша ступень: <b>{stage} «" in shown
+        assert "Кто на этой ступени: Ежедневный слот развития." in shown
+        assert "Где чаще всего застревают (3.1): Ждёт поручения" in shown
 
     async def test_fresh_diagnostic_reply_shows_qualification(self):
         from contextlib import asynccontextmanager
