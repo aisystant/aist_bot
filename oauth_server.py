@@ -90,7 +90,7 @@ async def linear_callback_handler(request: web.Request) -> web.Response:
             <head><title>Ошибка авторизации</title></head>
             <body style="font-family: sans-serif; text-align: center; padding: 50px;">
                 <h1>Ошибка авторизации Linear</h1>
-                <p>{error_description}</p>
+                <p>{html.escape(error_description)}</p>
                 <p>Вернитесь в Telegram и попробуйте снова.</p>
             </body>
             </html>
@@ -227,7 +227,7 @@ async def linear_callback_handler(request: web.Request) -> web.Response:
             <div class="card">
                 <div class="success-icon">✅</div>
                 <h1>Linear подключён!</h1>
-                <p>Вы успешно авторизовались как <span class="name">{linear_name}</span>.</p>
+                <p>Вы успешно авторизовались как <span class="name">{html.escape(linear_name)}</span>.</p>
                 <p>Можете закрыть эту страницу и вернуться в Telegram.</p>
             </div>
         </body>
@@ -258,7 +258,7 @@ async def twin_callback_handler(request: web.Request) -> web.Response:
             <head><title>Ошибка авторизации</title></head>
             <body style="font-family: sans-serif; text-align: center; padding: 50px;">
                 <h1>Ошибка авторизации Digital Twin</h1>
-                <p>{error_description}</p>
+                <p>{html.escape(error_description)}</p>
                 <p>Вернитесь в Telegram и попробуйте снова.</p>
             </body>
             </html>
@@ -691,7 +691,7 @@ async def google_calendar_callback_handler(request: web.Request) -> web.Response
             <head><title>Ошибка авторизации</title></head>
             <body style="font-family: sans-serif; text-align: center; padding: 50px;">
                 <h1>Ошибка авторизации Google Calendar</h1>
-                <p>{error_description}</p>
+                <p>{html.escape(error_description)}</p>
                 <p>Вернитесь в Telegram и попробуйте снова.</p>
             </body>
             </html>
@@ -850,7 +850,7 @@ async def wakatime_callback_handler(request: web.Request) -> web.Response:
             <head><title>Ошибка авторизации</title></head>
             <body style="font-family: sans-serif; text-align: center; padding: 50px;">
                 <h1>Ошибка авторизации WakaTime</h1>
-                <p>{error_description}</p>
+                <p>{html.escape(error_description)}</p>
                 <p>Вернитесь в Telegram и попробуйте снова.</p>
             </body>
             </html>
