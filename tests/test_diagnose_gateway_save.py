@@ -82,6 +82,7 @@ def gateway(token_ory_id=ACCOUNT, connected=True, result=None, last_error="ok"):
     gw.is_connected = MagicMock(return_value=connected)
     gw.record_cp_assessment = AsyncMock(return_value=result)
     gw.get_level_card = AsyncMock(return_value=None)
+    gw.get_my_stage = AsyncMock(return_value=None)
     gw.last_call_error = last_error
     return gw
 
@@ -164,6 +165,28 @@ class TestFinishDiagnose:
         bridge.assert_awaited_once()
         shown = texts(message)
         assert len(shown) == 1 and "Результаты диагностики" in shown[0] and "Ваша ступень" in shown[0]
+
+    async def test_platform_stage_above_self_assessment_is_counted_with_its_card(self):
+        # WP-602 Ф18: after the save the platform counts the higher of two paths; the screen says so.
+        state = FakeState(finished_data())
+        gw = gateway(result=ok_result())
+        gw.get_my_stage = AsyncMock(return_value={"status": "calculated", "stage": 4,
+                                                  "assigned_stage": 4, "self_assessment_stage": 3})
+        message, _bridge, _sync = await run_finish(state, gw)
+
+        gw.get_level_card.assert_awaited_once_with(CHAT_ID, 4)
+        shown = texts(message)[0]
+        assert "Самооценка по диагностике: 3 «Систематический»" in shown
+        assert "Засчитана ступень: <b>4" in shown and "По расчёту платформы у вас уже ступень 4" in shown
+
+    async def test_unsaved_result_does_not_ask_the_platform(self):
+        state = FakeState(finished_data())
+        gw = gateway(token_ory_id=None, connected=False)
+        message, _bridge, _sync = await run_finish(state, gw)
+
+        gw.get_my_stage.assert_not_awaited()
+        gw.get_level_card.assert_awaited_once_with(CHAT_ID, 3)
+        assert "Засчитана" not in texts(message)[0]
 
     async def test_direct_writer_is_not_imported_by_handler(self):
         assert not hasattr(diagnose, "save_cp_assessment")

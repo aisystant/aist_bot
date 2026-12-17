@@ -500,11 +500,46 @@ STAGE5_HINT = ("По вашим ответам у вас есть признак
                "самооценке: подтверждение — через наставника или по данным вашей активности.")
 
 
-def _learner_result(stage: int, bottleneck: str | None, stage5_candidate: bool, level_card: dict | None) -> str:
-    """Stage by the program's level card (WP-602 Ф17); without the card — the stage and the weakest slice."""
-    name = STAGE_NAMES.get(stage, f"Ступень {stage}")
-    parts = [f"Ваша ступень: <b>{stage} «{name}»</b> — самооценка по диагностике"]
-    if stage5_candidate:
+# Who assigned the counted stage (get_my_stage status) → the opening of the discrepancy line.
+_COUNTED_BY = {
+    "calculated": "По расчёту платформы у вас уже ступень {stage}",
+    "mentor": "Наставник присвоил вам ступень {stage}",
+    "lms_transfer": "Ваша ступень {stage} перенесена с прежней платформы",
+}
+
+
+async def _counted_higher(chat_id: int, self_stage: int) -> dict | None:
+    """The platform's answer when it counts a stage above this self-assessment (WP-602 Ф18,
+    LR.DEC.2026-12-16-07: the higher of two paths is counted and the person is told the difference).
+    None when the platform counts the self-assessment itself or does not answer."""
+    from core.learner_stage import load_platform_stage
+
+    answer = await load_platform_stage(chat_id)
+    if not answer or answer.get("status") not in _COUNTED_BY:
+        return None
+    stage = answer.get("stage")
+    if not isinstance(stage, int) or stage <= self_stage:
+        return None
+    return answer
+
+
+def _stage_label(stage: int) -> str:
+    return f"{stage} «{STAGE_NAMES.get(stage, f'Ступень {stage}')}»"
+
+
+def _learner_result(stage: int, bottleneck: str | None, stage5_candidate: bool, level_card: dict | None,
+                    counted: dict | None = None) -> str:
+    """Stage by the program's level card (WP-602 Ф17); without the card — the stage and the weakest slice.
+    `counted` — the platform's higher stage (_counted_higher): the card is then for that stage."""
+    if counted:
+        higher = counted["stage"]
+        opening = _COUNTED_BY[counted["status"]].format(stage=_stage_label(higher))
+        parts = [f"Самооценка по диагностике: {_stage_label(stage)}",
+                 f"Засчитана ступень: <b>{_stage_label(higher)}</b>\n"
+                 f"{opening} — она выше самооценки, поэтому засчитана большая."]
+    else:
+        parts = [f"Ваша ступень: <b>{_stage_label(stage)}</b> — самооценка по диагностике"]
+    if stage5_candidate and not (counted and counted["stage"] >= 5):
         parts.append(STAGE5_HINT)
     if level_card:
         parts.extend(_card_parts(level_card))
@@ -514,16 +549,17 @@ def _learner_result(stage: int, bottleneck: str | None, stage5_candidate: bool, 
 
 
 def _result_body(stage: int, bottleneck: str | None, stage5_candidate: bool,
-                 qualification: str | None, level_card: dict | None = None) -> str:
+                 qualification: str | None, level_card: dict | None = None, counted: dict | None = None) -> str:
     """stage5_candidate: all fives in a self-assessment capped below stage 5."""
     if qualification:
         body = _qualified_result(qualification, stage, bottleneck, no_gaps=stage5_candidate or stage >= 5)
         return f"{body}\n\n{QUALIFIED_SELF_ASSESSMENT_NOTE}"
-    return f"{_learner_result(stage, bottleneck, stage5_candidate, level_card)}\n\n{SELF_ASSESSMENT_NOTE}"
+    note = "" if counted else f"\n\n{SELF_ASSESSMENT_NOTE}"
+    return f"{_learner_result(stage, bottleneck, stage5_candidate, level_card, counted)}{note}"
 
 
 def _format_result(profile: dict, valid_until_iso: str | None, qualification: str | None = None,
-                   *, unsaved: bool = False, level_card: dict | None = None) -> str:
+                   *, unsaved: bool = False, level_card: dict | None = None, counted: dict | None = None) -> str:
     valid_str = ""
     if valid_until_iso:
         try:
@@ -533,7 +569,7 @@ def _format_result(profile: dict, valid_until_iso: str | None, qualification: st
             pass
 
     body = _result_body(profile["stage"], profile["bottleneck_slot"],
-                        bool(profile.get("stage5_candidate")), qualification, level_card)
+                        bool(profile.get("stage5_candidate")), qualification, level_card, counted)
     # WP-578 F29 p.8 (b): a result the platform did not store must not read as saved.
     title = "Результаты диагностики (пока не сохранены)" if unsaved else "Результаты диагностики"
     return f"📊 <b>{title}</b>\n\n{body}{valid_str}"
@@ -564,10 +600,12 @@ async def cmd_diagnose(message: Message, state: FSMContext) -> None:
             if age_days < DIAGNOSE_COOLDOWN_DAYS:
                 async with keep_typing(message):
                     qualification = await _qualification(chat_id)
-                    card = None if qualification else await _level_card(chat_id, existing["stage"])
+                    counted = None if qualification else await _counted_higher(chat_id, existing["stage"])
+                    card = None if qualification else await _level_card(
+                        chat_id, counted["stage"] if counted else existing["stage"])
                 body = _result_body(existing["stage"], existing.get("bottleneck_slot"),
                                     stage5_signs(existing["stage"], existing.get("cp_scores")),
-                                    qualification, card)
+                                    qualification, card, counted)
                 force_kb = InlineKeyboardMarkup(inline_keyboard=[[
                     InlineKeyboardButton(text="🔄 Повторить сейчас", callback_data=CB_FORCE_RESTART)
                 ]])
@@ -1036,10 +1074,15 @@ async def _save_attempt(message: Message, state: FSMContext, *, first_pass: bool
             valid_until = (
                 datetime.fromisoformat(pending["occurred_at"]) + timedelta(days=CP_TTL_DAYS)
             ).isoformat()
-        card = None if pending.get("qualification") else await _level_card(message.chat.id, profile["stage"])
+        card = counted = None
+        if not pending.get("qualification"):
+            # After the save the platform answers with both paths; an unsaved result counts nothing.
+            if recorded:
+                counted = await _counted_higher(message.chat.id, profile["stage"])
+            card = await _level_card(message.chat.id, counted["stage"] if counted else profile["stage"])
         await message.answer(
             _format_result(profile, valid_until, pending.get("qualification"),
-                           unsaved=outcome in _LOGIN_OUTCOMES, level_card=card),
+                           unsaved=outcome in _LOGIN_OUTCOMES, level_card=card, counted=counted),
             parse_mode="HTML",
         )
 
