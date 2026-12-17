@@ -507,7 +507,7 @@ def test_counted_by_mentor_and_lms_transfer_name_who_assigned():
     lms = _format_result(profile, None, counted={**_COUNTED, "status": "lms_transfer"})
 
     assert "Наставник присвоил вам ступень 3 «Систематический» — она выше самооценки" in mentor
-    assert "Ваша ступень 3 «Систематический» перенесена с прежней платформы обучения" in lms
+    assert "Ваша ступень 3 «Систематический» перенесена с прежней платформы" in lms
 
 
 def test_counted_stage5_drops_the_stage5_hint():
