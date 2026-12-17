@@ -496,8 +496,11 @@ async def _qualification(chat_id: int) -> str | None:
     return value
 
 
+# Pilot 17.12.2026 (WP-576 И-21, PD.FORM.089 §5.1): stage 5 is assigned only by a mentor or the Diagnost
+# after the full stage-5 check (§5.2); the activity-based assessor stops at stage 4.
 STAGE5_HINT = ("По вашим ответам у вас есть признаки пятой ступени. Её не присваивают по одной "
-               "самооценке: подтверждение — через наставника или по данным вашей активности.")
+               "самооценке и не присваивают автоматически по действиям: нужна отдельная полная "
+               "проверка пятой ступени с наставником.")
 
 
 # Who assigned the counted stage (get_my_stage status) → the opening of the discrepancy line.
