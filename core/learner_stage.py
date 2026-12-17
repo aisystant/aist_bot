@@ -122,7 +122,7 @@ def stage_text(info: dict, lang: str) -> str:
     return text + f" — {t(key, lang, date=assessed_on.strftime('%d.%m.%Y'))}"
 
 
-async def _load_platform_stage(chat_id: int) -> Optional[dict]:
+async def load_platform_stage(chat_id: int) -> Optional[dict]:
     """The platform's answer, or None when it is unavailable or malformed (screen falls back)."""
     from clients.gateway_mcp import gateway_mcp
 
@@ -162,7 +162,7 @@ async def load_stage_sources(derived: Optional[dict], degree: Optional[dict], ch
     """Platform answer first; the self-assessment is read only when the platform is unavailable."""
     if qualified_level(degree):
         return StageSources()
-    platform = await _load_platform_stage(chat_id)
+    platform = await load_platform_stage(chat_id)
     if platform is not None:
         return StageSources(platform=platform)
     return StageSources(self_assessment=await load_self_assessment(derived, degree, chat_id))

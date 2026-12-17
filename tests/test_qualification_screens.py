@@ -3,6 +3,7 @@
 Stages 1..5 exist only inside «Ученик»; /progress got the rule in #430. These tests cover the
 remaining screens: diagnostic profile, /twin, /me, «Мои данные», settings and the /diagnose result.
 """
+import asyncio
 import os
 import sys
 from pathlib import Path
@@ -480,3 +481,55 @@ async def test_slot_stage_is_none_for_reformer(monkeypatch):
 async def test_slot_stage_kept_for_student_and_unknown(monkeypatch):
     assert await _slot_stage(monkeypatch, degree=STUDENT) == 5
     assert await _slot_stage(monkeypatch) == 5
+
+
+_COUNTED = {"status": "calculated", "stage": 3, "assigned_stage": 3, "self_assessment_stage": 2}
+
+
+def test_counted_higher_stage_is_named_with_its_source():
+    from handlers.diagnose import SELF_ASSESSMENT_NOTE, _format_result
+
+    text = _format_result({"stage": 2, "bottleneck_slot": "cp.rhy", "stage5_candidate": False}, None,
+                          level_card=_CARD, counted=_COUNTED)
+
+    assert "Самооценка по диагностике: 2 «Практикующий»" in text
+    assert ("Засчитана ступень: <b>3 «Систематический»</b>\nПо расчёту платформы у вас уже ступень "
+            "3 «Систематический» — она выше самооценки, поэтому засчитана большая.") in text
+    assert "Ваша ступень:" not in text
+    assert SELF_ASSESSMENT_NOTE not in text                      # «возьмём большее» already happened
+
+
+def test_counted_by_mentor_and_lms_transfer_name_who_assigned():
+    from handlers.diagnose import _format_result
+
+    profile = {"stage": 2, "bottleneck_slot": None, "stage5_candidate": False}
+    mentor = _format_result(profile, None, counted={**_COUNTED, "status": "mentor"})
+    lms = _format_result(profile, None, counted={**_COUNTED, "status": "lms_transfer"})
+
+    assert "Наставник присвоил вам ступень 3 «Систематический» — она выше самооценки" in mentor
+    assert "Ваша ступень 3 «Систематический» перенесена с прежней платформы обучения" in lms
+
+
+def test_counted_stage5_drops_the_stage5_hint():
+    from handlers.diagnose import STAGE5_HINT, _format_result
+
+    profile = {"stage": 4, "bottleneck_slot": None, "stage5_candidate": True}
+    assert STAGE5_HINT in _format_result(profile, None)
+    assert STAGE5_HINT not in _format_result(profile, None, counted={**_COUNTED, "stage": 5})
+
+
+@pytest.mark.parametrize("answer, expected", [
+    ({"status": "calculated", "stage": 3}, 3),
+    ({"status": "mentor", "stage": 4}, 4),
+    ({"status": "calculated", "stage": 2}, None),        # equal to the self-assessment
+    ({"status": "self_assessment", "stage": 2}, None),   # the platform counts the self-assessment
+    ({"status": "unknown", "stage": None}, None),
+    (None, None),                                         # platform unavailable
+])
+def test_counted_higher_only_when_the_platform_counts_more(answer, expected):
+    from unittest.mock import AsyncMock, patch
+    from handlers.diagnose import _counted_higher
+
+    with patch("core.learner_stage.load_platform_stage", AsyncMock(return_value=answer)):
+        result = asyncio.run(_counted_higher(1, 2))
+    assert (result or {}).get("stage") == expected
