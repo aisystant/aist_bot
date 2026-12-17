@@ -541,3 +541,27 @@ def test_stage5_hint_does_not_promise_assignment_by_activity():
 
     assert "наставником" in STAGE5_HINT
     assert "данным вашей активности" not in STAGE5_HINT
+
+
+def test_learner_card_separates_conditions_from_self_assessment_prompts():
+    """WP-602 Ф18: mandatory items are conditions; the rest are prompts with what to look at."""
+    from handlers.diagnose import _format_result
+
+    card = {**_CARD, "next": {"stage": 3, "name": "Систематический", "required": [
+        {"stage": 3, "name": "План держится", "evidence": "e1", "mandatory": True},
+        {"stage": 3, "name": "Освоен метод слотов", "evidence": "три эпизода подряд <без описания>", "mandatory": False},
+    ]}}
+    text = _format_result({"stage": 2, "bottleneck_slot": "cp.rhy", "stage5_candidate": False}, None, level_card=card)
+
+    assert "нужно:\n• План держится" in text
+    assert "Освоен метод слотов" not in text.split("нужно:")[1].split("Для самооценки")[0]
+    assert ("Для самооценки (это не условие перехода, а подсказка, где вы сейчас):\n"
+            "• Освоен метод слотов. На что посмотреть: три эпизода подряд &lt;без описания&gt;") in text
+
+
+def test_learner_card_without_prompts_has_no_self_assessment_block():
+    from handlers.diagnose import _format_result
+
+    text = _format_result({"stage": 2, "bottleneck_slot": "cp.rhy", "stage5_candidate": False}, None,
+                          level_card=_CARD)
+    assert "Для самооценки" not in text

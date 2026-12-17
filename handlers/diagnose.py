@@ -301,9 +301,16 @@ def _card_parts(answer: dict) -> list[str]:
     following = answer.get("next")
     if following:
         own = [item for item in following.get("required") or [] if item.get("stage") == following["stage"]]
-        if own:
-            items = "\n".join(f"• {esc(item['name'])}" for item in own)
+        # The program model decides which items are conditions and which are prompts for self-assessment
+        # (WP-602 Ф18, pilot 17.12.2026); an answer without the flag shows every item as a condition.
+        conditions = [item for item in own if item.get("mandatory", True)]
+        prompts = [item for item in own if not item.get("mandatory", True)]
+        if conditions:
+            items = "\n".join(f"• {esc(item['name'])}" for item in conditions)
             parts.append(f"Чтобы перейти на ступень {following['stage']} «{esc(following['name'])}», нужно:\n{items}")
+        if prompts:
+            items = "\n".join(f"• {esc(item['name'])}. На что посмотреть: {esc(item['evidence'])}" for item in prompts)
+            parts.append(f"Для самооценки (это не условие перехода, а подсказка, где вы сейчас):\n{items}")
     practicum = card.get("practicum")
     if practicum:
         parts.append(f"Рядом практикум с наставником {esc(practicum['code'])} «{esc(practicum['name'])}» — "
