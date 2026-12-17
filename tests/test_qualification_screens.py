@@ -533,3 +533,11 @@ def test_counted_higher_only_when_the_platform_counts_more(answer, expected):
     with patch("core.learner_stage.load_platform_stage", AsyncMock(return_value=answer)):
         result = asyncio.run(_counted_higher(1, 2))
     assert (result or {}).get("stage") == expected
+
+
+def test_stage5_hint_does_not_promise_assignment_by_activity():
+    """Stage 5 is never assigned automatically by activity (pilot 17.12.2026, PD.FORM.089 §5.1)."""
+    from handlers.diagnose import STAGE5_HINT
+
+    assert "наставником" in STAGE5_HINT
+    assert "данным вашей активности" not in STAGE5_HINT
