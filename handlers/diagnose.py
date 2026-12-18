@@ -67,7 +67,7 @@ class DiagnoseStates(StatesGroup):
     q5 = State()
     q6 = State()  # Phase 1 cp.iwe (informational, last question)
     clarify = State()  # Phase 2: one clarifying question on the mandatory bottleneck
-    attitude = State()  # Stage 4 required item, asked only to those who reach stage 4 (WP-602 Ф17)
+    attitude = State()  # Stage 4 self-assessment question, asked only to those who reach stage 4 (WP-602 Ф17)
 
 
 # ── Вопросы FORM.089 §6.1 ─────────────────────────────────────────────────────
@@ -246,8 +246,8 @@ PHASE2_QUESTIONS = {
     },
 }
 
-# Required item of stage 4 (program model, levels/L4.yaml; WP-602 Ф17, pilot 16.12.2026): the only
-# check question; asked only when the answers reach stage 4, an answer below 4 keeps the stage at 3.
+# Stage 4 self-assessment question (program model, levels/L4.yaml; WP-602 Ф17): asked only when the
+# answers reach stage 4; since 18.12 the answer is stored and does not change the stage (WP-602 И-45).
 ATTITUDE_QUESTION = {
     "slot": ATTITUDE_SLOT,
     "text": "🔍 <b>Ещё один вопрос</b>\n\nНравится ли вам то, чем вы сейчас занимаетесь?",
@@ -805,7 +805,7 @@ async def answer_clarify(callback: CallbackQuery, state: FSMContext) -> None:
 
 
 async def _ask_attitude_or_finish(message: Message, state: FSMContext, scores: dict) -> None:
-    """The stage-4 check question goes only to those whose answers reach stage 4."""
+    """The stage-4 self-assessment question goes only to those whose answers reach stage 4."""
     if ATTITUDE_SLOT not in scores and compute_cp_stage(scores)["stage"] >= 4:
         await state.set_state(DiagnoseStates.attitude)
         await send_diagnostic_question(message, ATTITUDE_QUESTION, 98)
@@ -815,7 +815,7 @@ async def _ask_attitude_or_finish(message: Message, state: FSMContext, scores: d
 
 @diagnose_router.callback_query(DiagnoseStates.attitude, F.data.startswith(CB_PREFIX + ":"))
 async def answer_attitude(callback: CallbackQuery, state: FSMContext) -> None:
-    """Stage 4 required item: the answer is stored as its own slice and counted as a question."""
+    """Stage 4 self-assessment answer: stored as its own slice and counted as a question."""
     parts = callback.data.split(":")
     if len(parts) < 4 or parts[1] != ATTITUDE_SLOT:
         await callback.answer()

@@ -201,8 +201,8 @@ async def _get_weekly_stats(user_id: int) -> tuple[float, float]:
 
 
 def _stage_weekly_goal(stage: Optional[int]) -> Optional[float]:
-    """Целевые ч/нед по ступени (FORM.089 §12.2)."""
-    goals = {1: 2.0, 2: 5.0, 3: 6.0, 4: 8.0, 5: 10.0}
+    """Целевые ч/нед по ступени (FORM.089 §12.3a, целевой ритм)."""
+    goals = {1: 2.0, 2: 4.0, 3: 6.0, 4: 10.0, 5: 10.0}
     return goals.get(stage) if stage else None
 
 

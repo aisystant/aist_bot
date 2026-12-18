@@ -173,7 +173,12 @@ class TestStageWeeklyGoal:
 
     def test_stage_2(self):
         from handlers.slot import _stage_weekly_goal
-        assert _stage_weekly_goal(2) == 5.0
+        assert _stage_weekly_goal(2) == 4.0
+
+    def test_stage_4_follows_pack_target_rhythm(self):
+        # PD.FORM.089 §12.3a: stage 4 target rhythm is 10 h/week (WP-602 Ф19)
+        from handlers.slot import _stage_weekly_goal
+        assert _stage_weekly_goal(4) == 10.0
 
     def test_stage_5(self):
         from handlers.slot import _stage_weekly_goal
