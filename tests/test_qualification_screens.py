@@ -357,7 +357,7 @@ _CARD = {
                   {"number": "2.2", "sign": "План вытеснен", "hint": "Свой слот", "status": "готовится"}],
         "practicum": {"code": "S1", "name": "Собранность", "tagline": "t", "format": "f"},
     },
-    "next": {"stage": 3, "name": "Систематический", "required": [
+    "next": {"stage": 3, "name": "Систематический", "checklist": [], "required": [
         {"stage": 2, "name": "Слот держится", "kind": "рабочий продукт", "checked_by": ["x"], "evidence": "e"},
         {"stage": 3, "name": "Список рабочих продуктов <актуален>", "kind": "рабочий продукт",
          "checked_by": ["x"], "evidence": "e"},
@@ -543,20 +543,66 @@ def test_stage5_hint_does_not_promise_assignment_by_activity():
     assert "данным вашей активности" not in STAGE5_HINT
 
 
-def test_learner_card_separates_conditions_from_self_assessment_prompts():
-    """WP-602 Ф18: mandatory items are conditions; the rest are prompts with what to look at."""
+def test_learner_card_keeps_the_stakeholder_map_in_self_assessment():
     from handlers.diagnose import _format_result
 
-    card = {**_CARD, "next": {"stage": 3, "name": "Систематический", "required": [
-        {"stage": 3, "name": "План держится", "evidence": "e1", "mandatory": True},
-        {"stage": 3, "name": "Освоен метод слотов", "evidence": "три эпизода подряд <без описания>", "mandatory": False},
-    ]}}
-    text = _format_result({"stage": 2, "bottleneck_slot": "cp.rhy", "stage5_candidate": False}, None, level_card=card)
+    card = {
+        **_CARD,
+        "next": {
+            "stage": 4,
+            "name": "Дисциплинированный",
+            "required": [
+                {"stage": 3, "name": "План главных дел актуален"},
+                {"stage": 4, "name": "Адресат принял результат проекта"},
+                {"stage": 4, "name": "План по всем делам актуален"},
+            ],
+            "checklist": [
+                {
+                    "name": "Карта заинтересованных лиц",
+                    "evidence": "Сверено ожидание участника <проекта>",
+                },
+            ],
+        },
+    }
+    text = _format_result(
+        {"stage": 3, "bottleneck_slot": "cp.rhy", "stage5_candidate": False},
+        None,
+        level_card=card,
+    )
 
-    assert "нужно:\n• План держится" in text
-    assert "Освоен метод слотов" not in text.split("нужно:")[1].split("Для самооценки")[0]
-    assert ("Для самооценки (это не условие перехода, а подсказка, где вы сейчас):\n"
-            "• Освоен метод слотов. На что посмотреть: три эпизода подряд &lt;без описания&gt;") in text
+    assert (
+        "Чтобы перейти на ступень 4 «Дисциплинированный», нужно:\n"
+        "• Адресат принял результат проекта\n• План по всем делам актуален"
+    ) in text
+    assert (
+        "Карта заинтересованных лиц" not in text.split("Подсказки для самооценки:")[0]
+    )
+    assert (
+        "Подсказки для самооценки:\n"
+        "• Карта заинтересованных лиц. На что посмотреть: Сверено ожидание участника &lt;проекта&gt;"
+    ) in text
+    assert "План главных дел актуален" not in text
+
+
+def test_learner_card_uses_a_neutral_list_when_the_service_is_older():
+    from handlers.diagnose import _format_result
+
+    legacy = {key: value for key, value in _CARD["next"].items() if key != "checklist"}
+    legacy["required"] = [
+        {"stage": 3, "name": "Вопрос для самооценки из прежней карты"}
+    ]
+    text = _format_result(
+        {"stage": 2, "bottleneck_slot": "cp.rhy", "stage5_candidate": False},
+        None,
+        level_card={**_CARD, "next": legacy},
+    )
+
+    assert (
+        "Пункты карты перехода на ступень 3 «Систематический»:\n"
+        "• Вопрос для самооценки из прежней карты"
+    ) in text
+    assert "нужно:" not in text
+    assert "Подсказки для самооценки:" not in text
 
 
 def test_learner_card_without_prompts_has_no_self_assessment_block():
@@ -564,4 +610,4 @@ def test_learner_card_without_prompts_has_no_self_assessment_block():
 
     text = _format_result({"stage": 2, "bottleneck_slot": "cp.rhy", "stage5_candidate": False}, None,
                           level_card=_CARD)
-    assert "Для самооценки" not in text
+    assert "Подсказки для самооценки:" not in text

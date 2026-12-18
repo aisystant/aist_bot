@@ -300,17 +300,28 @@ def _card_parts(answer: dict) -> list[str]:
                      f"Подсказка: {esc(stuck['hint'])}")
     following = answer.get("next")
     if following:
-        own = [item for item in following.get("required") or [] if item.get("stage") == following["stage"]]
-        # The program model decides which items are conditions and which are prompts for self-assessment
-        # (WP-602 Ф18, pilot 17.12.2026); an answer without the flag shows every item as a condition.
-        conditions = [item for item in own if item.get("mandatory", True)]
-        prompts = [item for item in own if not item.get("mandatory", True)]
-        if conditions:
-            items = "\n".join(f"• {esc(item['name'])}" for item in conditions)
-            parts.append(f"Чтобы перейти на ступень {following['stage']} «{esc(following['name'])}», нужно:\n{items}")
-        if prompts:
-            items = "\n".join(f"• {esc(item['name'])}. На что посмотреть: {esc(item['evidence'])}" for item in prompts)
-            parts.append(f"Для самооценки (это не условие перехода, а подсказка, где вы сейчас):\n{items}")
+        own = [
+            item
+            for item in following.get("required") or []
+            if item.get("stage") == following["stage"]
+        ]
+        checklist = following.get("checklist")
+        has_split_card = isinstance(checklist, list)
+        if own:
+            stage_label = f"ступень {following['stage']} «{esc(following['name'])}»"
+            items = "\n".join(f"• {esc(item['name'])}" for item in own)
+            if has_split_card:
+                heading = f"Чтобы перейти на {stage_label}, нужно"
+            else:
+                # A rolled-back service may put provisional entries in required.
+                heading = f"Пункты карты перехода на {stage_label}"
+            parts.append(f"{heading}:\n{items}")
+        if has_split_card and checklist:
+            items = "\n".join(
+                f"• {esc(item['name'])}. На что посмотреть: {esc(item['evidence'])}"
+                for item in checklist
+            )
+            parts.append(f"Подсказки для самооценки:\n{items}")
     practicum = card.get("practicum")
     if practicum:
         parts.append(f"Рядом практикум с наставником {esc(practicum['code'])} «{esc(practicum['name'])}» — "
