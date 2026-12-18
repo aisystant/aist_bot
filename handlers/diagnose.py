@@ -300,10 +300,28 @@ def _card_parts(answer: dict) -> list[str]:
                      f"Подсказка: {esc(stuck['hint'])}")
     following = answer.get("next")
     if following:
-        own = [item for item in following.get("required") or [] if item.get("stage") == following["stage"]]
+        own = [
+            item
+            for item in following.get("required") or []
+            if item.get("stage") == following["stage"]
+        ]
+        checklist = following.get("checklist")
+        has_split_card = isinstance(checklist, list)
         if own:
+            stage_label = f"ступень {following['stage']} «{esc(following['name'])}»"
             items = "\n".join(f"• {esc(item['name'])}" for item in own)
-            parts.append(f"Чтобы перейти на ступень {following['stage']} «{esc(following['name'])}», нужно:\n{items}")
+            if has_split_card:
+                heading = f"Чтобы перейти на {stage_label}, нужно"
+            else:
+                # A rolled-back service may put provisional entries in required.
+                heading = f"Пункты карты перехода на {stage_label}"
+            parts.append(f"{heading}:\n{items}")
+        if has_split_card and checklist:
+            items = "\n".join(
+                f"• {esc(item['name'])}. На что посмотреть: {esc(item['evidence'])}"
+                for item in checklist
+            )
+            parts.append(f"Подсказки для самооценки:\n{items}")
     practicum = card.get("practicum")
     if practicum:
         parts.append(f"Рядом практикум с наставником {esc(practicum['code'])} «{esc(practicum['name'])}» — "
