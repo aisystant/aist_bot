@@ -1276,6 +1276,10 @@ class ConsultationState(BaseState):
             typing_task.cancel()
         if not result:
             return False
+        if result.get("outcome") == "need_confirmation":
+            # Gateway text goes out as plain text: no markdown/HTML conversion, so foreign markup stays literal.
+            await self.send(user, interlocutor_client.confirmation_text(result))
+            return True
         answer = result["text"].strip()
         response = self._format_response(answer, interlocutor_client.source_labels(result.get("sources")), lang)
         for part in prepare_html_parts(response):
@@ -1336,6 +1340,11 @@ class ConsultationState(BaseState):
             if notes is not None:
                 notes['login_invite'] = True
             return False
+        if result.kind == ic.KIND_NEED_CONFIRMATION:
+            self._count(result.kind)
+            # Plain text, no markdown/HTML conversion: foreign markup stays literal; no forget keyboard.
+            await self.send(user, ic.confirmation_text(result.data))
+            return True
         if result.kind in (ic.KIND_ANSWER, ic.KIND_AGENT_MESSAGE):
             self._count(result.kind)
             answer = result.data["text"].strip()
