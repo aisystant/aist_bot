@@ -271,6 +271,10 @@ STAGE_NAMES = CP_STAGE_NAMES["ru"]
 QUALIFIED_SELF_ASSESSMENT_NOTE = "Это самооценка: ступень подтверждают наставник или расчёт по данным вашей активности."
 SELF_ASSESSMENT_NOTE = ("Это быстрая самооценка. Основную оценку ступени делает расчёт по вашим действиям "
                         "и рабочим продуктам: если он покажет больше — возьмём большее и скажем, в чём разница.")
+# Pilot 19.12.2026: the platform does not verify the checklist items — the person checks themselves.
+# Reviewer 19.12: «не можем оценить за вас» contradicted the neighbouring lines (the calculation by activity
+# is the main assessment) and read as a refusal, so the note speaks about these items only.
+SELF_CHECK_NOTE = "Эти пункты платформа автоматически не проверяет, поэтому проверьте себя по ним сами:"
 
 
 async def _level_card(chat_id: int, stage: int) -> dict | None:
@@ -289,8 +293,32 @@ async def _level_card(chat_id: int, stage: int) -> dict | None:
     return answer
 
 
+def _own_checklist_part(card: dict) -> str | None:
+    """Pilot 19.12.2026 (WP-602 Ф17): the recommendations of the stage counted for the person; they check
+    themselves against them, because the platform does not verify these items. None when the card has
+    none (stage 1) or the list is broken; a malformed item is skipped, the screen stays whole."""
+    checklist = card.get("checklist")
+    if not isinstance(checklist, list):
+        return None
+    esc = html.escape
+    items = [
+        f"• {esc(item['name'])}. На что посмотреть: {esc(item['evidence'])}"
+        for item in checklist
+        if isinstance(item, dict) and isinstance(item.get("name"), str) and isinstance(item.get("evidence"), str)
+    ]
+    if not items:
+        return None
+    stage, name = card.get("stage"), card.get("name")
+    has_stage = isinstance(stage, int) and not isinstance(stage, bool)
+    if not (isinstance(name, str) and name) and has_stage:
+        name = STAGE_NAMES.get(stage)
+    label = f" {stage} «{esc(name)}»" if has_stage and isinstance(name, str) and name else ""
+    return f"Рекомендации для вашей ступени{label}. {SELF_CHECK_NOTE}\n" + "\n".join(items)
+
+
 def _card_parts(answer: dict) -> list[str]:
-    """Who is on the stage, the first stuck point with its hint, what the next stage needs, the practicum."""
+    """Who is on the stage, the first stuck point with its hint, the recommendations of this stage, the practicum.
+    Nothing about the next stage is shown (pilot 19.12.2026): `answer["next"]` is not read."""
     card = answer["card"]
     esc = html.escape
     parts = [f"Кто на этой ступени: {esc(card['who'])}"]
@@ -298,30 +326,9 @@ def _card_parts(answer: dict) -> list[str]:
         stuck = card["stuck"][0]
         parts.append(f"Где чаще всего застревают ({esc(stuck['number'])}): {esc(stuck['sign'])}\n"
                      f"Подсказка: {esc(stuck['hint'])}")
-    following = answer.get("next")
-    if following:
-        own = [
-            item
-            for item in following.get("required") or []
-            if item.get("stage") == following["stage"]
-        ]
-        checklist = following.get("checklist")
-        has_split_card = isinstance(checklist, list)
-        if own:
-            stage_label = f"ступень {following['stage']} «{esc(following['name'])}»"
-            items = "\n".join(f"• {esc(item['name'])}" for item in own)
-            if has_split_card:
-                heading = f"Чтобы перейти на {stage_label}, нужно"
-            else:
-                # A rolled-back service may put provisional entries in required.
-                heading = f"Пункты карты перехода на {stage_label}"
-            parts.append(f"{heading}:\n{items}")
-        if has_split_card and checklist:
-            items = "\n".join(
-                f"• {esc(item['name'])}. На что посмотреть: {esc(item['evidence'])}"
-                for item in checklist
-            )
-            parts.append(f"Подсказки для самооценки:\n{items}")
+    own = _own_checklist_part(card)
+    if own:
+        parts.append(own)
     practicum = card.get("practicum")
     if practicum:
         parts.append(f"Рядом практикум с наставником {esc(practicum['code'])} «{esc(practicum['name'])}» — "

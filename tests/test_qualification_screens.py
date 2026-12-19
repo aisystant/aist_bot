@@ -375,8 +375,8 @@ def test_learner_result_follows_the_level_card():
     assert "Кто на этой ступени: Держит внимание" in text
     assert "Где чаще всего застревают (2.1): Продукты не закрываются\nПодсказка: Стоп-лист" in text
     assert "(2.2)" not in text                                   # only the first stuck point
-    assert "Чтобы перейти на ступень 3 «Систематический», нужно:\n• Список рабочих продуктов &lt;актуален&gt;" in text
-    assert "Слот держится" not in text                           # items of lower stages are not repeated
+    assert "Чтобы перейти" not in text                           # nothing about the next stage (pilot 19.12.2026)
+    assert "Список рабочих продуктов" not in text and "Слот держится" not in text
     assert "практикум с наставником S1 «Собранность» — по желанию" in text
     assert text.rstrip().endswith(SELF_ASSESSMENT_NOTE)
     assert "этап" not in text and "Приоритет роста" not in text
@@ -543,71 +543,168 @@ def test_stage5_hint_does_not_promise_assignment_by_activity():
     assert "данным вашей активности" not in STAGE5_HINT
 
 
-def test_learner_card_keeps_the_stakeholder_map_in_self_assessment():
-    from handlers.diagnose import _format_result
-
-    card = {
+def _card_of_stage_4():
+    """A card of the counted stage 4 with its own checklist, and the stage 5 as the next one."""
+    return {
         **_CARD,
-        "next": {
+        "card": {
+            **_CARD["card"],
             "stage": 4,
             "name": "Дисциплинированный",
-            "required": [
-                {"stage": 3, "name": "План главных дел актуален"},
-                {"stage": 4, "name": "Адресат принял результат проекта"},
-                {"stage": 4, "name": "План по всем делам актуален"},
-            ],
             "checklist": [
                 {
-                    "name": "Карта заинтересованных лиц",
-                    "evidence": "Сверено ожидание участника <проекта>",
+                    "id": "LR.L4.REQ.01",
+                    "name": "Человеку нравится то, чем он занимается",
+                    "evidence": "характеристика увлечённости — в <текстах>, ответах Диагносту или на защите",
                 },
+                {"name": "Карта заинтересованных лиц", "evidence": "Сверено ожидание участника <проекта>"},
             ],
         },
+        "next": {
+            "stage": 5,
+            "name": "Проактивный",
+            "required": [
+                {"stage": 4, "name": "План по всем делам актуален"},
+                {"stage": 5, "name": "Составная проверка ступени 5"},
+            ],
+            "checklist": [{"name": "Архитектура своей ИИ-среды", "evidence": "Описана <среда>"}],
+        },
     }
+
+
+def test_learner_card_shows_the_checklist_of_the_counted_stage_for_self_check():
+    """Pilot 19.12.2026: the recommendations of the person's own stage, with the note that the platform
+    does not verify them; nothing about the next stage is shown."""
+    from handlers.diagnose import SELF_CHECK_NOTE, _format_result
+
     text = _format_result(
-        {"stage": 3, "bottleneck_slot": "cp.rhy", "stage5_candidate": False},
+        {"stage": 4, "bottleneck_slot": "cp.rhy", "stage5_candidate": False},
         None,
-        level_card=card,
+        level_card=_card_of_stage_4(),
     )
 
     assert (
-        "Чтобы перейти на ступень 4 «Дисциплинированный», нужно:\n"
-        "• Адресат принял результат проекта\n• План по всем делам актуален"
-    ) in text
-    assert (
-        "Карта заинтересованных лиц" not in text.split("Подсказки для самооценки:")[0]
-    )
-    assert (
-        "Подсказки для самооценки:\n"
+        "Рекомендации для вашей ступени 4 «Дисциплинированный». " + SELF_CHECK_NOTE + "\n"
+        "• Человеку нравится то, чем он занимается. На что посмотреть: "
+        "характеристика увлечённости — в &lt;текстах&gt;, ответах Диагносту или на защите\n"
         "• Карта заинтересованных лиц. На что посмотреть: Сверено ожидание участника &lt;проекта&gt;"
     ) in text
-    assert "План главных дел актуален" not in text
-
-
-def test_learner_card_uses_a_neutral_list_when_the_service_is_older():
-    from handlers.diagnose import _format_result
-
-    legacy = {key: value for key, value in _CARD["next"].items() if key != "checklist"}
-    legacy["required"] = [
-        {"stage": 3, "name": "Вопрос для самооценки из прежней карты"}
-    ]
-    text = _format_result(
-        {"stage": 2, "bottleneck_slot": "cp.rhy", "stage5_candidate": False},
-        None,
-        level_card={**_CARD, "next": legacy},
-    )
-
-    assert (
-        "Пункты карты перехода на ступень 3 «Систематический»:\n"
-        "• Вопрос для самооценки из прежней карты"
-    ) in text
-    assert "нужно:" not in text
+    # Nothing about the next stage is shown: neither its required items nor its tips (pilot 19.12.2026).
+    assert "Чтобы перейти" not in text and "Пункты карты перехода" not in text
+    assert "Составная проверка ступени 5" not in text and "План по всем делам актуален" not in text
+    assert "Архитектура своей ИИ-среды" not in text
     assert "Подсказки для самооценки:" not in text
 
 
-def test_learner_card_without_prompts_has_no_self_assessment_block():
+def test_learner_card_heading_names_the_counted_stage_not_the_self_assessment():
+    """The platform counts stage 4 above the self-assessment 3: the card is for 4 and the heading says 4."""
+    from handlers.diagnose import SELF_CHECK_NOTE, _format_result
+
+    text = _format_result(
+        {"stage": 3, "bottleneck_slot": "cp.rhy", "stage5_candidate": False},
+        None,
+        level_card=_card_of_stage_4(),
+        counted={"status": "calculated", "stage": 4},
+    )
+
+    assert "Засчитана ступень: <b>4 «Дисциплинированный»</b>" in text
+    assert "Рекомендации для вашей ступени 4 «Дисциплинированный». " + SELF_CHECK_NOTE in text
+    assert "Рекомендации для вашей ступени 3" not in text
+
+
+def test_learner_card_heading_drops_an_unusable_stage_or_name_without_failing():
+    """A stage that is not a plain integer, or a name that is not a string, only shortens the heading."""
+    from handlers.diagnose import SELF_CHECK_NOTE, _format_result
+
+    for bad in ({"stage": [1]}, {"stage": {"a": 1}}, {"stage": True, "name": 7}, {"stage": 2.0}, {"name": 7}):
+        card = _card_of_stage_4()
+        for key in ("stage", "name"):
+            card["card"].pop(key, None)
+        card["card"].update(bad)
+        text = _format_result({"stage": 4, "bottleneck_slot": "cp.rhy", "stage5_candidate": False}, None,
+                              level_card=card)
+        assert "Рекомендации для вашей ступени. " + SELF_CHECK_NOTE + "\n• Человеку нравится" in text, bad
+
+
+def test_learner_card_with_an_empty_checklist_has_no_recommendations_block():
+    """Stage 1 has no recommendations in the programme: the service sends an empty list."""
+    from handlers.diagnose import _format_result
+
+    card = {**_CARD, "card": {**_CARD["card"], "stage": 1, "name": "Начинающий", "checklist": []}}
+    text = _format_result({"stage": 1, "bottleneck_slot": "cp.rhy", "stage5_candidate": False}, None,
+                          level_card=card)
+    assert "Рекомендации для вашей ступени" not in text
+    assert "Кто на этой ступени:" in text
+
+
+def test_learner_card_skips_malformed_checklist_items_and_keeps_the_screen():
+    """A broken item (not a dict, no evidence, a number as the name) is skipped; the good one is shown;
+    a card without a name takes the stage name from the common dictionary."""
+    from handlers.diagnose import _format_result
+
+    card = _card_of_stage_4()
+    del card["card"]["name"]
+    card["card"]["checklist"] = [
+        None,
+        "plain string",
+        {"name": "Без пояснения"},
+        {"name": 5, "evidence": "число вместо названия"},
+        {"name": "Рабочий пункт", "evidence": "что-то видно"},
+    ]
+    text = _format_result({"stage": 4, "bottleneck_slot": "cp.rhy", "stage5_candidate": False}, None,
+                          level_card=card)
+
+    assert "Рекомендации для вашей ступени 4 «Дисциплинированный». " in text   # name from STAGE_NAMES
+    assert "• Рабочий пункт. На что посмотреть: что-то видно" in text
+    assert "Без пояснения" not in text and "число вместо названия" not in text and "plain string" not in text
+
+
+def test_learner_card_without_next_stage_still_shows_the_own_checklist():
+    """Stage 5 has no next stage in the service answer: the own recommendations are shown all the same."""
+    from handlers.diagnose import _format_result
+
+    card = _card_of_stage_4()
+    card["card"] = {**card["card"], "stage": 5, "name": "Проактивный"}
+    card["next"] = None
+    text = _format_result(
+        {"stage": 5, "bottleneck_slot": "cp.rhy", "stage5_candidate": False}, None, level_card=card,
+    )
+
+    assert "Рекомендации для вашей ступени 5 «Проактивный». " in text
+    assert "Чтобы перейти" not in text and "Пункты карты перехода" not in text
+
+
+def test_learner_card_ignores_the_next_stage_in_any_shape_of_the_service_answer():
+    """The next stage is not shown, whatever the service sends (pilot 19.12.2026): a newer answer with
+    a checklist, an older answer without it, and a broken `next` all give the same text."""
+    from handlers.diagnose import _format_result
+
+    stage = {"stage": 2, "bottleneck_slot": "cp.rhy", "stage5_candidate": False}
+    without_next = _format_result(stage, None, level_card={**_CARD, "next": None})
+    older = {key: value for key, value in _CARD["next"].items() if key != "checklist"}
+    older["required"] = [{"stage": 3, "name": "Вопрос из прежней карты"}]
+
+    for next_part in (_CARD["next"], older, {"stage": 3}, "broken"):
+        text = _format_result(stage, None, level_card={**_CARD, "next": next_part})
+        assert text == without_next
+    assert "Систематический" not in without_next
+
+
+def test_learner_card_without_a_checklist_has_no_recommendations_block():
     from handlers.diagnose import _format_result
 
     text = _format_result({"stage": 2, "bottleneck_slot": "cp.rhy", "stage5_candidate": False}, None,
                           level_card=_CARD)
     assert "Подсказки для самооценки:" not in text
+    assert "Рекомендации для вашей ступени" not in text
+
+
+def test_learner_card_ignores_an_own_checklist_that_is_not_a_list():
+    """A checklist that is not a list (an older service, `null`) must not break the screen."""
+    from handlers.diagnose import _format_result
+
+    card = {**_CARD, "card": {**_CARD["card"], "checklist": None}}
+    text = _format_result({"stage": 2, "bottleneck_slot": "cp.rhy", "stage5_candidate": False}, None,
+                          level_card=card)
+    assert "Рекомендации для вашей ступени" not in text
+    assert "Кто на этой ступени:" in text
