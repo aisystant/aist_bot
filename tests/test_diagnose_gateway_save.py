@@ -160,6 +160,7 @@ class TestFinishDiagnose:
         assert call.kwargs["profile"]["stage"] == 3
         assert call.kwargs["cp_scores"]["cp.skl"] == 3  # own answer (WP-385 Ф18.7)
         assert call.kwargs["questions_count"] == 6
+        assert call.kwargs["rcs_version"] == "v6.2"
         assert state.data == {}  # очищено после полного успеха
         sync.assert_awaited_once_with(ACCOUNT, 3)
         bridge.assert_awaited_once()
@@ -484,6 +485,7 @@ class TestRecordTimeout:
         result = await client.record_cp_assessment(
             CHAT_ID, event_id="tg-diagnose:a", profile=profile, cp_scores={"cp.rhy": 3},
             questions_count=5, occurred_at="2026-10-29T10:00:00+00:00",
+            rcs_version="v6.2",
         )
         assert result == {"event_recorded": True}
         call = client._call.await_args
