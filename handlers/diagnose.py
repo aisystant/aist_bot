@@ -72,6 +72,15 @@ class DiagnoseStates(StatesGroup):
 
 # ── Вопросы FORM.089 §6.1 ─────────────────────────────────────────────────────
 
+# Version of the question texts, stored with every answer: the same score means different things
+# under different wordings. Bump it here, in the /diagnose skill and in PD.FORM.089 §6.1 whenever a
+# question or an answer changes. v6.2 (pilot 20.12.2026, WP-602 F17): answer 5 measures the level
+# of the characteristic itself, not teaching or directing other people.
+RUBRIC_VERSION = "v6.2"
+# The survey state outlives a release, so the version is fixed when the survey starts; a state without
+# it was started under the texts before v6.2.
+RUBRIC_VERSION_BEFORE_TRACKING = "v5.0"
+
 # Фаза 1: якорные вопросы (всегда задаются)
 # 6 questions = 5 mandatory slices (cp.rhy/wld/skl/int/agt) + 1 informational (cp.iwe).
 # cp.skl is its own question, not a copy of cp.rhy (PD.FORM.089 §6.1, WP-385 Ф18.7);
@@ -89,7 +98,7 @@ PHASE1_QUESTIONS = [
             2: "Стараюсь, но без графика (1–2 ч в неделю)",
             3: "Каждую неделю в заранее выбранное время (3–4 ч)",
             4: "Каждый день, веду учёт времени (5–10 ч в неделю)",
-            5: "Вошло в привычку, после занятий остаются результаты: записи, схемы, тексты (10+ ч в неделю)",
+            5: "Каждый день, пропускаю не больше 1–2 дней в месяц (10+ ч в неделю)",
         },
     },
     {
@@ -103,7 +112,7 @@ PHASE1_QUESTIONS = [
             2: "Пробую разные способы, своего пока нет",
             3: "Опираюсь на свои принципы и взгляд на жизнь",
             4: "Разбираю по шагам: цели, ограничения, варианты",
-            5: "Действую по своим принципам и делюсь ими с другими",
+            5: "Разбираю по шагам и сверяюсь со своими принципами; меняю принцип, если опыт показал, что он не работает",
         },
     },
     {
@@ -118,7 +127,7 @@ PHASE1_QUESTIONS = [
             2: "Повторяю готовую инструкцию",
             3: "Сам(а) применяю знакомый способ",
             4: "Выбираю из нескольких способов и подстраиваю под ситуацию",
-            5: "Придумываю или улучшаю свои способы и помогаю другим их освоить",
+            5: "Придумываю или улучшаю свои способы и проверяю на деле, стало ли лучше",
         },
     },
     {
@@ -133,7 +142,7 @@ PHASE1_QUESTIONS = [
             2: "Слышал(а), но не применяю",
             3: "Различаю роли, функции и границы",
             4: "Так разбираю системы в своих рабочих задачах",
-            5: "Строю свои модели и учу этому других",
+            5: "Так разбираю и незнакомые системы; если готовых понятий не хватает, ввожу свои",
         },
     },
     {
@@ -148,7 +157,7 @@ PHASE1_QUESTIONS = [
             2: "Иногда сам(а), редко",
             3: "Около половины — мои",
             4: "Большинство задач — моя инициатива",
-            5: "Определяю, чем занимаются другие",
+            5: "Почти все задачи (больше 80%) — моя инициатива",
         },
     },
     {
@@ -212,7 +221,7 @@ PHASE2_QUESTIONS = {
             2: "Слышал(а), не применял(а)",
             3: "Применяю интуитивно",
             4: "Применяю осознанно",
-            5: "Учу других делать это",
+            5: "Применяю осознанно, в том числе в незнакомых ситуациях без образца",
         },
     },
     "cp.rhy": {
@@ -241,7 +250,7 @@ PHASE2_QUESTIONS = {
             2: "Иногда беру ответственность",
             3: "Обычно беру, но бывает срыв",
             4: "Всегда беру ответственность",
-            5: "Задаю планку для других",
+            5: "Всегда беру ответственность и сам(а) исправляю последствия",
         },
     },
 }
@@ -259,6 +268,11 @@ ATTITUDE_QUESTION = {
         5: "Нравится, это моё дело",
     },
 }
+
+# A clarifying question is asked after an answer below 3 and measures a neighbouring sign (responsibility
+# instead of the share of own tasks), so it never gives 5: only the main question does (pilot
+# 20.12.2026, WP-602 F17; PD.FORM.089 §6.1).
+CLARIFY_CAP = 4
 
 # Minimum answered questions for a valid stage: all five mandatory slices are asked in PHASE1.
 MIN_ANCHORS = len(MANDATORY_SLOTS)
@@ -655,7 +669,8 @@ async def cmd_diagnose(message: Message, state: FSMContext) -> None:
 async def _start_phase1(target, state: FSMContext, account_id: str | None) -> None:
     """Старт фазы 1: подготовка state + первый вопрос. target = Message (для cmd) или callback.message (для force-restart)."""
     await state.update_data(scores={}, account_id=account_id, q_count=0,
-                            attempt_id=str(uuid.uuid4()), pending_save=None)
+                            attempt_id=str(uuid.uuid4()), pending_save=None,
+                            rubric_version=RUBRIC_VERSION)
     q = PHASE1_QUESTIONS[0]
     _prefetch_qualification(target.chat.id)
     await state.set_state(DiagnoseStates.q1)
@@ -776,7 +791,7 @@ async def answer_q6(callback: CallbackQuery, state: FSMContext) -> None:
 
 @diagnose_router.callback_query(DiagnoseStates.clarify, F.data.startswith(CB_PREFIX + ":"))
 async def answer_clarify(callback: CallbackQuery, state: FSMContext) -> None:
-    """Phase 2: the clarifying answer replaces the bottleneck slice value."""
+    """Phase 2: the clarifying answer replaces the bottleneck slice value, up to CLARIFY_CAP."""
     parts = callback.data.split(":")
     if len(parts) < 4:
         await callback.answer()
@@ -791,7 +806,7 @@ async def answer_clarify(callback: CallbackQuery, state: FSMContext) -> None:
     await callback.answer()
     data = await state.get_data()
     scores = data.get("scores", {})
-    scores[slot] = val
+    scores[slot] = min(val, CLARIFY_CAP)
     await state.update_data(scores=scores)
 
     label = ""
@@ -911,6 +926,7 @@ async def _finish_diagnose(message: Message, state: FSMContext) -> None:
         "profile": profile,
         "cp_scores": scores,
         "questions_count": q_count,
+        "rubric_version": data.get("rubric_version", RUBRIC_VERSION_BEFORE_TRACKING),
         "qualification": qualification,
     })
     await _save_attempt(message, state, first_pass=True)
@@ -1072,6 +1088,7 @@ async def _write_attempt(chat_id: int, pending: dict) -> str:
         cp_scores=pending["cp_scores"],
         questions_count=pending["questions_count"],
         occurred_at=pending["occurred_at"],
+        rcs_version=pending.get("rubric_version", RUBRIC_VERSION_BEFORE_TRACKING),
     )
     outcome = classify_save_result(result, gateway_mcp.last_call_error)
     if outcome != SAVE_OK:

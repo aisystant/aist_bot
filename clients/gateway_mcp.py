@@ -1315,7 +1315,7 @@ class GatewayMCPClient:
         cp_scores: dict,
         questions_count: int,
         occurred_at: str,
-        rcs_version: str = "v5.0",
+        rcs_version: str,
         source: str = "dialogue",
         written_by: str = "tg",
     ) -> Optional[dict]:

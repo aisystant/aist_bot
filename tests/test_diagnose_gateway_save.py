@@ -73,6 +73,7 @@ def finished_data(attempt_id="attempt-1"):
         "account_id": ACCOUNT,
         "q_count": 6,
         "attempt_id": attempt_id,
+        "rubric_version": diagnose.RUBRIC_VERSION,
     }
 
 
@@ -160,11 +161,36 @@ class TestFinishDiagnose:
         assert call.kwargs["profile"]["stage"] == 3
         assert call.kwargs["cp_scores"]["cp.skl"] == 3  # own answer (WP-385 Ф18.7)
         assert call.kwargs["questions_count"] == 6
+        assert call.kwargs["rcs_version"] == "v6.2"
         assert state.data == {}  # очищено после полного успеха
         sync.assert_awaited_once_with(ACCOUNT, 3)
         bridge.assert_awaited_once()
         shown = texts(message)
         assert len(shown) == 1 and "Результаты диагностики" in shown[0] and "Ваша ступень" in shown[0]
+
+    async def test_survey_started_before_the_release_keeps_the_old_version(self):
+        data = finished_data()
+        del data["rubric_version"]
+        gw = gateway(result=ok_result())
+        await run_finish(FakeState(data), gw)
+        assert gw.record_cp_assessment.await_args.kwargs["rcs_version"] == "v5.0"
+
+    async def test_saved_attempt_before_the_release_is_retried_with_the_old_version(self):
+        state = FakeState(finished_data())
+        await run_finish(state, gateway(result=None, last_error="timeout"))
+        del state.data["pending_save"]["rubric_version"]
+        gw = gateway(result=ok_result())
+        await run_retry(state, gw)
+        assert gw.record_cp_assessment.await_args.kwargs["rcs_version"] == "v5.0"
+
+    async def test_start_fixes_the_version_of_the_texts(self):
+        state = FakeState({})
+        target = MagicMock()
+        target.chat.id = CHAT_ID
+        target.answer = AsyncMock()
+        with patch.object(diagnose, "_prefetch_qualification"):
+            await diagnose._start_phase1(target, state, ACCOUNT)
+        assert state.data["rubric_version"] == "v6.2"
 
     async def test_platform_stage_above_self_assessment_is_counted_with_its_card(self):
         # WP-602 Ф18: after the save the platform counts the higher of two paths; the screen says so.
@@ -484,6 +510,7 @@ class TestRecordTimeout:
         result = await client.record_cp_assessment(
             CHAT_ID, event_id="tg-diagnose:a", profile=profile, cp_scores={"cp.rhy": 3},
             questions_count=5, occurred_at="2026-10-29T10:00:00+00:00",
+            rcs_version="v6.2",
         )
         assert result == {"event_recorded": True}
         call = client._call.await_args
@@ -691,3 +718,20 @@ class TestQualificationPrefetch:
             await diagnose._start_phase1(message, FakeState({}), ACCOUNT)
             await asyncio.sleep(0)
         assert diagnose._cached_qualification(CHAT_ID) == (True, "Реформатор")
+
+
+class TestClarifyingAnswer:
+    """The clarifying answer replaces the weak slice but never gives 5 (pilot 20.12.2026, WP-602 F17)."""
+
+    @pytest.mark.parametrize("answer, stored", [(1, 1), (3, 3), (4, 4), (5, 4)])
+    async def test_stored_value_is_capped_at_four(self, answer, stored):
+        state = FakeState({"scores": {"cp.agt": 2, "cp.rhy": 5}})
+        callback = MagicMock()
+        callback.data = f"{diagnose.CB_PREFIX}:cp.agt:{answer}:0"
+        callback.answer = AsyncMock()
+        callback.message.text = "?"
+        callback.message.edit_text = AsyncMock()
+        with patch.object(diagnose, "_ask_attitude_or_finish", AsyncMock()) as finish:
+            await diagnose.answer_clarify(callback, state)
+        assert state.data["scores"] == {"cp.agt": stored, "cp.rhy": 5}
+        finish.assert_awaited_once()
