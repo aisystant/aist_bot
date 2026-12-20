@@ -269,6 +269,11 @@ ATTITUDE_QUESTION = {
     },
 }
 
+# A clarifying question is asked after an answer below 3 and measures a neighbouring sign (responsibility
+# instead of the share of own tasks), so it never gives 5: only the main question does (pilot
+# 20.12.2026, WP-602 F17; PD.FORM.089 §6.1).
+CLARIFY_CAP = 4
+
 # Minimum answered questions for a valid stage: all five mandatory slices are asked in PHASE1.
 MIN_ANCHORS = len(MANDATORY_SLOTS)
 
@@ -786,7 +791,7 @@ async def answer_q6(callback: CallbackQuery, state: FSMContext) -> None:
 
 @diagnose_router.callback_query(DiagnoseStates.clarify, F.data.startswith(CB_PREFIX + ":"))
 async def answer_clarify(callback: CallbackQuery, state: FSMContext) -> None:
-    """Phase 2: the clarifying answer replaces the bottleneck slice value."""
+    """Phase 2: the clarifying answer replaces the bottleneck slice value, up to CLARIFY_CAP."""
     parts = callback.data.split(":")
     if len(parts) < 4:
         await callback.answer()
@@ -801,7 +806,7 @@ async def answer_clarify(callback: CallbackQuery, state: FSMContext) -> None:
     await callback.answer()
     data = await state.get_data()
     scores = data.get("scores", {})
-    scores[slot] = val
+    scores[slot] = min(val, CLARIFY_CAP)
     await state.update_data(scores=scores)
 
     label = ""

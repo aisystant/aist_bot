@@ -718,3 +718,20 @@ class TestQualificationPrefetch:
             await diagnose._start_phase1(message, FakeState({}), ACCOUNT)
             await asyncio.sleep(0)
         assert diagnose._cached_qualification(CHAT_ID) == (True, "Реформатор")
+
+
+class TestClarifyingAnswer:
+    """The clarifying answer replaces the weak slice but never gives 5 (pilot 20.12.2026, WP-602 F17)."""
+
+    @pytest.mark.parametrize("answer, stored", [(1, 1), (3, 3), (4, 4), (5, 4)])
+    async def test_stored_value_is_capped_at_four(self, answer, stored):
+        state = FakeState({"scores": {"cp.agt": 2, "cp.rhy": 5}})
+        callback = MagicMock()
+        callback.data = f"{diagnose.CB_PREFIX}:cp.agt:{answer}:0"
+        callback.answer = AsyncMock()
+        callback.message.text = "?"
+        callback.message.edit_text = AsyncMock()
+        with patch.object(diagnose, "_ask_attitude_or_finish", AsyncMock()) as finish:
+            await diagnose.answer_clarify(callback, state)
+        assert state.data["scores"] == {"cp.agt": stored, "cp.rhy": 5}
+        finish.assert_awaited_once()
