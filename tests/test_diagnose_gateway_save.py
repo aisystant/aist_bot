@@ -73,6 +73,7 @@ def finished_data(attempt_id="attempt-1"):
         "account_id": ACCOUNT,
         "q_count": 6,
         "attempt_id": attempt_id,
+        "rubric_version": diagnose.RUBRIC_VERSION,
     }
 
 
@@ -166,6 +167,30 @@ class TestFinishDiagnose:
         bridge.assert_awaited_once()
         shown = texts(message)
         assert len(shown) == 1 and "Результаты диагностики" in shown[0] and "Ваша ступень" in shown[0]
+
+    async def test_survey_started_before_the_release_keeps_the_old_version(self):
+        data = finished_data()
+        del data["rubric_version"]
+        gw = gateway(result=ok_result())
+        await run_finish(FakeState(data), gw)
+        assert gw.record_cp_assessment.await_args.kwargs["rcs_version"] == "v5.0"
+
+    async def test_saved_attempt_before_the_release_is_retried_with_the_old_version(self):
+        state = FakeState(finished_data())
+        await run_finish(state, gateway(result=None, last_error="timeout"))
+        del state.data["pending_save"]["rubric_version"]
+        gw = gateway(result=ok_result())
+        await run_retry(state, gw)
+        assert gw.record_cp_assessment.await_args.kwargs["rcs_version"] == "v5.0"
+
+    async def test_start_fixes_the_version_of_the_texts(self):
+        state = FakeState({})
+        target = MagicMock()
+        target.chat.id = CHAT_ID
+        target.answer = AsyncMock()
+        with patch.object(diagnose, "_prefetch_qualification"):
+            await diagnose._start_phase1(target, state, ACCOUNT)
+        assert state.data["rubric_version"] == "v6.2"
 
     async def test_platform_stage_above_self_assessment_is_counted_with_its_card(self):
         # WP-602 Ф18: after the save the platform counts the higher of two paths; the screen says so.

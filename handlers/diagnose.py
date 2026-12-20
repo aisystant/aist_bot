@@ -72,15 +72,18 @@ class DiagnoseStates(StatesGroup):
 
 # ── Вопросы FORM.089 §6.1 ─────────────────────────────────────────────────────
 
-# Фаза 1: якорные вопросы (всегда задаются)
-# 6 questions = 5 mandatory slices (cp.rhy/wld/skl/int/agt) + 1 informational (cp.iwe).
-# cp.skl is its own question, not a copy of cp.rhy (PD.FORM.089 §6.1, WP-385 Ф18.7);
 # Version of the question texts, stored with every answer: the same score means different things
 # under different wordings. Bump it here, in the /diagnose skill and in PD.FORM.089 §6.1 whenever a
 # question or an answer changes. v6.2 (pilot 20.12.2026, WP-602 F17): answer 5 measures the level
 # of the characteristic itself, not teaching or directing other people.
 RUBRIC_VERSION = "v6.2"
+# The survey state outlives a release, so the version is fixed when the survey starts; a state without
+# it was started under the texts before v6.2.
+RUBRIC_VERSION_BEFORE_TRACKING = "v5.0"
 
+# Фаза 1: якорные вопросы (всегда задаются)
+# 6 questions = 5 mandatory slices (cp.rhy/wld/skl/int/agt) + 1 informational (cp.iwe).
+# cp.skl is its own question, not a copy of cp.rhy (PD.FORM.089 §6.1, WP-385 Ф18.7);
 # cp.agt is asked to everyone: it is in the minimum on every stage (pilot decision 20.10.2026).
 PHASE1_QUESTIONS = [
     {
@@ -661,7 +664,8 @@ async def cmd_diagnose(message: Message, state: FSMContext) -> None:
 async def _start_phase1(target, state: FSMContext, account_id: str | None) -> None:
     """Старт фазы 1: подготовка state + первый вопрос. target = Message (для cmd) или callback.message (для force-restart)."""
     await state.update_data(scores={}, account_id=account_id, q_count=0,
-                            attempt_id=str(uuid.uuid4()), pending_save=None)
+                            attempt_id=str(uuid.uuid4()), pending_save=None,
+                            rubric_version=RUBRIC_VERSION)
     q = PHASE1_QUESTIONS[0]
     _prefetch_qualification(target.chat.id)
     await state.set_state(DiagnoseStates.q1)
@@ -917,6 +921,7 @@ async def _finish_diagnose(message: Message, state: FSMContext) -> None:
         "profile": profile,
         "cp_scores": scores,
         "questions_count": q_count,
+        "rubric_version": data.get("rubric_version", RUBRIC_VERSION_BEFORE_TRACKING),
         "qualification": qualification,
     })
     await _save_attempt(message, state, first_pass=True)
@@ -1078,7 +1083,7 @@ async def _write_attempt(chat_id: int, pending: dict) -> str:
         cp_scores=pending["cp_scores"],
         questions_count=pending["questions_count"],
         occurred_at=pending["occurred_at"],
-        rcs_version=RUBRIC_VERSION,
+        rcs_version=pending.get("rubric_version", RUBRIC_VERSION_BEFORE_TRACKING),
     )
     outcome = classify_save_result(result, gateway_mcp.last_call_error)
     if outcome != SAVE_OK:
