@@ -1240,9 +1240,12 @@ class GatewayMCPClient:
     # GATEWAY-LEVEL TOOLS
     # =========================================================================
 
-    async def get_instructions(self, telegram_user_id: Optional[int] = None) -> Optional[str]:
-        """Получить IWE system instructions через Gateway."""
-        result = await self._call("get_instructions", {}, telegram_user_id)
+    async def get_instructions(
+        self, telegram_user_id: Optional[int] = None, level: Optional[str] = None
+    ) -> Optional[str]:
+        """Получить IWE system instructions через Gateway (level: None = full)."""
+        arguments = {"level": level} if level else {}
+        result = await self._call("get_instructions", arguments, telegram_user_id)
         return self._parse_text_content(result)
 
     # =========================================================================

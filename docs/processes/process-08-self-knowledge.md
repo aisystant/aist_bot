@@ -143,6 +143,7 @@ GitHub raw URL                raw.githubusercontent.com/.../DP.AISYS.014-aist-bo
 | `collect_pre_search` | knowledge-mcp до Claude (search-first) | `knowledge_section` | `gateway_mcp.knowledge_search` (требует `telegram_user_id`) |
 | `collect_user_progress` | Прогресс: тир, серия, марафон, лента | `progress_section` | `intern` dict + `TIER_DISPLAY` |
 | `collect_standard_claude` | Методология CLAUDE.md | `standard_section` | `get_standard_claude_md()` |
+| `collect_style_rules` | Правила общения для участников (выжимка пака, WP-560) | `style_section` | `gateway_mcp.get_instructions(level="communication_style")`, копия в памяти на 15 мин, при сбое шлюза — последняя удачная |
 | `collect_iwe_instructions` | IWE platform instructions через Gateway | `iwe_section` | `gateway_mcp.get_instructions()` (public tool) |
 | `collect_personal_claude` | Personal CLAUDE.md из GitHub пользователя | `personal_section` | Заранее загружен в caller |
 
@@ -150,10 +151,12 @@ GitHub raw URL                raw.githubusercontent.com/.../DP.AISYS.014-aist-bo
 
 | Тир | Роль | Collectors |
 |-----|------|-----------|
-| **T1 Expert** | Базовый консультант | profile + bot + pre_search + progress |
+| **T1 Expert** | Базовый консультант | profile + bot + pre_search + style_rules + progress |
 | **T2 Mentor** | + методология и IWE | T1 + standard_claude + iwe_instructions |
 | **T3 Co-thinker** | + персональный контекст | T2 + personal_claude |
 | **T4 Architect** | (пока = T3) | = T3, future: + progress, plans |
+
+Ролевые инструкции (Наставник, Навигатор, Диагност) получают те же разделы тира, в том числе `{style_section}`.
 
 **Правило:** добавляя новый collector — обновить `TIER_PIPELINE` dict и добавить ключ в `sections` dict `assemble_context()`.
 

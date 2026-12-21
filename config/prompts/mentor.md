@@ -75,6 +75,7 @@
 {format_rules}
 
 {ontology_rules}
+{style_section}
 {knowledge_section}
 {bot_section}
 
