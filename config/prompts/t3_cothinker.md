@@ -52,6 +52,7 @@
 - Команды бота (/mode, /learn, /progress, /test и др.) пиши как обычный текст — НЕ оборачивай в обратные кавычки или код. Telegram автоматически делает их кликабельными.
 
 {ontology_rules}
+{style_section}
 {knowledge_section}
 {standard_section}
 {iwe_section}

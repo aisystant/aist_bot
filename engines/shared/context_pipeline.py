@@ -18,6 +18,7 @@ Pre-search (search-first pattern):
 """
 
 import asyncio
+import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from config import get_logger
@@ -107,6 +108,51 @@ async def collect_iwe_instructions(
     except Exception as e:
         logger.warning(f"IWE instructions error: {e}")
         return ("iwe_section", "")
+
+
+# WP-560: participant copy of the communication style rules, served by the gateway
+# (get_instructions level "communication_style", synced from the pack). Kept in process
+# memory: one gateway call per STYLE_RULES_TTL_S, and the last good copy when the gateway fails.
+STYLE_RULES_TTL_S = 900
+# A gateway without the level falls back to the full instructions (~90k characters);
+# the participant copy is ~6k, so anything this long is not the copy.
+STYLE_RULES_MAX_CHARS = 12000
+# After a failed attempt the gateway is asked again only after this pause, not on every message.
+STYLE_RULES_RETRY_S = 120
+_style_rules: Dict[str, Any] = {"text": "", "fetched_at": 0.0, "failed_at": None}
+
+
+async def collect_style_rules(intern: dict, lang: str, **kwargs) -> CollectorResult:
+    """Communication style rules for participants → {style_section}."""
+    now = time.monotonic()
+    cached = _style_rules["text"]
+    stale = not cached or now - _style_rules["fetched_at"] >= STYLE_RULES_TTL_S
+    failed_at = _style_rules["failed_at"]
+    pausing = failed_at is not None and now - failed_at < STYLE_RULES_RETRY_S
+    if stale and not pausing:
+        try:
+            from clients.gateway_mcp import gateway_mcp
+
+            fresh = await gateway_mcp.get_instructions(level="communication_style", best_effort=True)
+        except Exception as e:
+            fresh = None
+            logger.warning(f"Style rules error, keeping last copy ({len(cached)} chars): {e}")
+        if fresh and len(fresh) > STYLE_RULES_MAX_CHARS:
+            logger.warning(f"Style rules: gateway returned {len(fresh)} chars, not the participant copy")
+            fresh = None
+        if fresh:
+            _style_rules.update(text=fresh, fetched_at=now, failed_at=None)
+            cached = fresh
+        else:
+            _style_rules["failed_at"] = now
+            logger.warning(
+                "Style rules unavailable, "
+                + ("keeping last copy" if cached else "no copy yet")
+                + f"; next attempt in {STYLE_RULES_RETRY_S}s"
+            )
+    if not cached:
+        return ("style_section", "")
+    return ("style_section", f"\n\nПРАВИЛА ОБЩЕНИЯ:\n{cached}")
 
 
 async def collect_pre_search(
@@ -265,10 +311,10 @@ async def collect_user_progress(
 # =============================================================================
 
 TIER_PIPELINE: Dict[int, List] = {
-    1: [collect_user_profile, collect_bot_context, collect_pre_search, collect_user_progress],
-    2: [collect_user_profile, collect_bot_context, collect_pre_search, collect_standard_claude, collect_iwe_instructions, collect_user_progress],
-    3: [collect_user_profile, collect_bot_context, collect_pre_search, collect_standard_claude, collect_iwe_instructions, collect_personal_claude, collect_user_progress],
-    4: [collect_user_profile, collect_bot_context, collect_pre_search, collect_standard_claude, collect_iwe_instructions, collect_personal_claude, collect_user_progress],
+    1: [collect_user_profile, collect_bot_context, collect_pre_search, collect_style_rules, collect_user_progress],
+    2: [collect_user_profile, collect_bot_context, collect_pre_search, collect_style_rules, collect_standard_claude, collect_iwe_instructions, collect_user_progress],
+    3: [collect_user_profile, collect_bot_context, collect_pre_search, collect_style_rules, collect_standard_claude, collect_iwe_instructions, collect_personal_claude, collect_user_progress],
+    4: [collect_user_profile, collect_bot_context, collect_pre_search, collect_style_rules, collect_standard_claude, collect_iwe_instructions, collect_personal_claude, collect_user_progress],
 }
 
 
@@ -298,7 +344,7 @@ async def assemble_context(
 
     Returns:
         Dict с ключами для fill_tier_prompt:
-        {user_profile, bot_section, standard_section, iwe_section,
+        {user_profile, bot_section, standard_section, style_section, iwe_section,
          personal_section, dynamic_sections, knowledge_section}
     """
     collectors = TIER_PIPELINE.get(tier, TIER_PIPELINE[1])
@@ -324,6 +370,7 @@ async def assemble_context(
         "user_profile": "",
         "bot_section": "",
         "standard_section": "",
+        "style_section": "",
         "personal_section": "",
         "iwe_section": "",
         "dynamic_sections": "",
