@@ -67,7 +67,9 @@ def test_rules_are_fetched_once_per_ttl(pipeline):
     gateway.get_instructions.return_value = "1. **Rule.**"
     assert collect(module) == ("style_section", "\n\nПРАВИЛА ОБЩЕНИЯ:\n1. **Rule.**")
     assert collect(module)[1].endswith("1. **Rule.**")
-    gateway.get_instructions.assert_awaited_once_with(level="communication_style")
+    gateway.get_instructions.assert_awaited_once_with(
+        level="communication_style", best_effort=True
+    )
 
 
 def test_last_copy_survives_gateway_failure_after_ttl(pipeline, monkeypatch):
@@ -90,3 +92,15 @@ def test_full_instructions_from_an_old_gateway_are_not_used(pipeline):
     module, gateway = pipeline
     gateway.get_instructions.return_value = "x" * (module.STYLE_RULES_MAX_CHARS + 1)
     assert collect(module) == ("style_section", "")
+
+
+def test_failed_attempt_pauses_further_calls(pipeline, monkeypatch):
+    module, gateway = pipeline
+    gateway.get_instructions.return_value = None
+    collect(module)
+    collect(module)
+    assert gateway.get_instructions.await_count == 1
+    monkeypatch.setitem(module._style_rules, "failed_at", -module.STYLE_RULES_RETRY_S)
+    gateway.get_instructions.return_value = "1. **Rule.**"
+    assert collect(module)[1].endswith("1. **Rule.**")
+    assert gateway.get_instructions.await_count == 2

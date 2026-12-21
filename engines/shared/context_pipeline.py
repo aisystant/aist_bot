@@ -117,18 +117,23 @@ STYLE_RULES_TTL_S = 900
 # A gateway without the level falls back to the full instructions (~90k characters);
 # the participant copy is ~6k, so anything this long is not the copy.
 STYLE_RULES_MAX_CHARS = 12000
-_style_rules: Dict[str, Any] = {"text": "", "fetched_at": 0.0}
+# After a failed attempt the gateway is asked again only after this pause, not on every message.
+STYLE_RULES_RETRY_S = 120
+_style_rules: Dict[str, Any] = {"text": "", "fetched_at": 0.0, "failed_at": None}
 
 
 async def collect_style_rules(intern: dict, lang: str, **kwargs) -> CollectorResult:
     """Communication style rules for participants → {style_section}."""
     now = time.monotonic()
     cached = _style_rules["text"]
-    if not cached or now - _style_rules["fetched_at"] >= STYLE_RULES_TTL_S:
+    stale = not cached or now - _style_rules["fetched_at"] >= STYLE_RULES_TTL_S
+    failed_at = _style_rules["failed_at"]
+    pausing = failed_at is not None and now - failed_at < STYLE_RULES_RETRY_S
+    if stale and not pausing:
         try:
             from clients.gateway_mcp import gateway_mcp
 
-            fresh = await gateway_mcp.get_instructions(level="communication_style")
+            fresh = await gateway_mcp.get_instructions(level="communication_style", best_effort=True)
         except Exception as e:
             fresh = None
             logger.warning(f"Style rules error, keeping last copy ({len(cached)} chars): {e}")
@@ -136,12 +141,15 @@ async def collect_style_rules(intern: dict, lang: str, **kwargs) -> CollectorRes
             logger.warning(f"Style rules: gateway returned {len(fresh)} chars, not the participant copy")
             fresh = None
         if fresh:
-            _style_rules.update(text=fresh, fetched_at=now)
+            _style_rules.update(text=fresh, fetched_at=now, failed_at=None)
             cached = fresh
-        elif cached:
-            logger.warning("Style rules unavailable, keeping last copy")
         else:
-            logger.warning("Style rules unavailable and no copy yet")
+            _style_rules["failed_at"] = now
+            logger.warning(
+                "Style rules unavailable, "
+                + ("keeping last copy" if cached else "no copy yet")
+                + f"; next attempt in {STYLE_RULES_RETRY_S}s"
+            )
     if not cached:
         return ("style_section", "")
     return ("style_section", f"\n\nПРАВИЛА ОБЩЕНИЯ:\n{cached}")
