@@ -114,6 +114,9 @@ async def collect_iwe_instructions(
 # (get_instructions level "communication_style", synced from the pack). Kept in process
 # memory: one gateway call per STYLE_RULES_TTL_S, and the last good copy when the gateway fails.
 STYLE_RULES_TTL_S = 900
+# A gateway without the level falls back to the full instructions (~90k characters);
+# the participant copy is ~6k, so anything this long is not the copy.
+STYLE_RULES_MAX_CHARS = 12000
 _style_rules: Dict[str, Any] = {"text": "", "fetched_at": 0.0}
 
 
@@ -129,6 +132,9 @@ async def collect_style_rules(intern: dict, lang: str, **kwargs) -> CollectorRes
         except Exception as e:
             fresh = None
             logger.warning(f"Style rules error, keeping last copy ({len(cached)} chars): {e}")
+        if fresh and len(fresh) > STYLE_RULES_MAX_CHARS:
+            logger.warning(f"Style rules: gateway returned {len(fresh)} chars, not the participant copy")
+            fresh = None
         if fresh:
             _style_rules.update(text=fresh, fetched_at=now)
             cached = fresh

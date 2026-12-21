@@ -84,3 +84,9 @@ def test_no_copy_and_no_gateway_gives_empty_section(pipeline):
     module, gateway = pipeline
     gateway.get_instructions.return_value = None
     assert collect(module) == ("style_section", "")
+
+
+def test_full_instructions_from_an_old_gateway_are_not_used(pipeline):
+    module, gateway = pipeline
+    gateway.get_instructions.return_value = "x" * (module.STYLE_RULES_MAX_CHARS + 1)
+    assert collect(module) == ("style_section", "")
