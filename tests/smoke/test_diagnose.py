@@ -99,9 +99,10 @@ class TestComputeCpStage:
         """WP-385 Ф18.9: stage 5 is not assigned by one self-assessment."""
         from db.queries.cp_assessment import compute_cp_stage
         scores = {s: 5 for s in ["cp.rhy", "cp.wld", "cp.skl", "cp.int", "cp.agt"]}
-        result = compute_cp_stage(scores)
+        result = compute_cp_stage({**scores, "cp.att": 5})
         assert result["stage"] == 4
         assert result["stage5_candidate"] is True
+        assert compute_cp_stage(scores)["stage5_candidate"] is False  # LR.L5.REQ.07: no attitude answer
         four = compute_cp_stage({s: 4 for s in ["cp.rhy", "cp.wld", "cp.skl", "cp.int", "cp.agt"]})
         assert four["stage5_candidate"] is False
 
