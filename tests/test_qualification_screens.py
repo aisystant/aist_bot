@@ -299,7 +299,8 @@ def test_diagnose_result_keeps_stage_without_qualification():
 # Pilot 15.11.2026 (WP-385 Ф18): the programme of a qualified person comes from the qualification;
 # the learner-role result is a separate, additional recommendation.
 
-_FIVES = {s: 5 for s in ("cp.rhy", "cp.wld", "cp.skl", "cp.int", "cp.agt")}
+# All fives with the attitude answer at 5: the stage-5 sign (LR.L5.REQ.07, WP-602 И-65).
+_FIVES = {**{s: 5 for s in ("cp.rhy", "cp.wld", "cp.skl", "cp.int", "cp.agt")}, "cp.att": 5}
 
 
 def _qualified(stage, bottleneck=None, stage5_candidate=False, qualification="Работник"):
@@ -397,6 +398,9 @@ def test_learner_role_has_no_gaps_and_stage5_signs():
 
     assert learner_role_has_no_gaps(5, None) and learner_role_has_no_gaps(4, _FIVES)
     assert not learner_role_has_no_gaps(4, {**_FIVES, "cp.agt": 4})
+    assert not learner_role_has_no_gaps(4, {**_FIVES, "cp.att": 3})
+    assert not learner_role_has_no_gaps(4, {k: v for k, v in _FIVES.items() if k != "cp.att"})
+    assert not stage5_signs(4, {**_FIVES, "cp.att": 2})
     assert stage5_signs(4, _FIVES) and not stage5_signs(5, _FIVES) and not stage5_signs(4, None)
 
 

@@ -1,7 +1,7 @@
-"""Stage 4 self-assessment question «Нравится ли вам то, чем вы сейчас занимаетесь?».
+"""Attitude question «Нравится ли вам то, чем вы сейчас занимаетесь?».
 
-Asked only to those whose answers reach stage 4 (WP-602 Ф17); since 18.12 the answer is a
-self-assessment item of the stage-4 card and does not change the stage (WP-602 И-45).
+Asked only to those whose answers reach stage 3 (WP-602 И-66); the answer never changes the stage
+(WP-602 И-45) but gates the stage-5 sign: all fives and cp.att >= 4 (LR.L5.REQ.07, WP-602 И-65).
 """
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -26,8 +26,21 @@ def test_record_without_the_answer_gives_the_same_stage():
     assert compute_cp_stage(FOURS)["stage"] == 4
 
 
-def test_low_attitude_keeps_the_stage5_candidate():
-    assert compute_cp_stage({**FIVES, ATTITUDE_SLOT: 2})["stage5_candidate"] is True
+@pytest.mark.parametrize("attitude, candidate", [(5, True), (4, True), (3, False), (2, False), (None, False)])
+def test_stage5_sign_needs_all_fives_and_attitude_at_least_four(attitude, candidate):
+    scores = dict(FIVES) if attitude is None else {**FIVES, ATTITUDE_SLOT: attitude}
+    profile = compute_cp_stage(scores)
+
+    assert profile["stage5_candidate"] is candidate
+    assert profile["stage"] == 4
+
+
+def test_null_attitude_in_a_stored_row_is_not_met():
+    assert compute_cp_stage({**FIVES, ATTITUDE_SLOT: None})["stage5_candidate"] is False
+
+
+def test_high_attitude_does_not_make_a_candidate_without_all_fives():
+    assert compute_cp_stage({**FIVES, "cp.wld": 4, ATTITUDE_SLOT: 5})["stage5_candidate"] is False
 
 
 def test_the_attitude_slice_does_not_lower_stages_below_four():
@@ -36,17 +49,29 @@ def test_the_attitude_slice_does_not_lower_stages_below_four():
     assert compute_cp_stage({**threes, ATTITUDE_SLOT: 1})["bottleneck_slot"] == "cp.agt"
 
 
-async def test_asked_only_when_answers_reach_stage_four():
+@pytest.mark.parametrize("agt", [3, 4])
+async def test_asked_when_answers_reach_stage_three(agt):
     message = MagicMock()
     message.answer = AsyncMock()
-    reaching, below = FakeState({}), FakeState({})
+    state = FakeState({})
     with patch.object(diagnose, "_finish_diagnose", AsyncMock()) as finish:
-        await diagnose._ask_attitude_or_finish(message, reaching, dict(FOURS))
-        await diagnose._ask_attitude_or_finish(message, below, {**FOURS, "cp.agt": 3})
+        await diagnose._ask_attitude_or_finish(message, state, {**FOURS, "cp.agt": agt})
 
-    assert reaching.fsm_state == diagnose.DiagnoseStates.attitude
+    assert state.fsm_state == diagnose.DiagnoseStates.attitude
     assert "Нравится ли вам то, чем вы сейчас занимаетесь?" in message.answer.await_args.args[0]
-    finish.assert_awaited_once_with(message, below)
+    finish.assert_not_awaited()
+
+
+@pytest.mark.parametrize("agt", [1, 2])
+async def test_not_asked_on_stages_one_and_two(agt):
+    message = MagicMock()
+    message.answer = AsyncMock()
+    state = FakeState({})
+    with patch.object(diagnose, "_finish_diagnose", AsyncMock()) as finish:
+        await diagnose._ask_attitude_or_finish(message, state, {**FOURS, "cp.agt": agt})
+
+    finish.assert_awaited_once_with(message, state)
+    message.answer.assert_not_awaited()
 
 
 async def test_already_answered_goes_to_the_result():

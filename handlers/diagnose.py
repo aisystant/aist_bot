@@ -28,6 +28,7 @@ from aiogram.types import (
 )
 
 from db.queries.cp_assessment import (
+    ATTITUDE_MIN_STAGE,
     ATTITUDE_SLOT,
     MANDATORY_SLOTS,
     CP_TTL_DAYS,
@@ -255,8 +256,8 @@ PHASE2_QUESTIONS = {
     },
 }
 
-# Stage 4 self-assessment question (program model, levels/L4.yaml; WP-602 Ф17): asked only when the
-# answers reach stage 4; since 18.12 the answer is stored and does not change the stage (WP-602 И-45).
+# Attitude question (program model: recommendation on stages 3-4, required on stage 5; WP-602 И-65,
+# И-66): asked only when the answers reach stage 3; the answer never changes the stage (WP-602 И-45).
 ATTITUDE_QUESTION = {
     "slot": ATTITUDE_SLOT,
     "text": "🔍 <b>Ещё один вопрос</b>\n\nНравится ли вам то, чем вы сейчас занимаетесь?",
@@ -535,8 +536,8 @@ async def _qualification(chat_id: int) -> str | None:
     return value
 
 
-# Pilot 17.12.2026 (WP-576 И-21, PD.FORM.089 §5.1): stage 5 is assigned only by a mentor or the Diagnost
-# after the full stage-5 check (§5.2); the activity-based assessor stops at stage 4.
+# Pilot 17.12.2026 (WP-576 И-21, PD.FORM.089 §5.1) and 23.12.2026 (LR.DEC.2026-12-23-01): stage 5 is
+# assigned only by a mentor after the full stage-5 check (§5.2); the activity-based assessor stops at 4.
 STAGE5_HINT = ("По вашим ответам у вас есть признаки пятой ступени. Её не присваивают по одной "
                "самооценке и не присваивают автоматически по действиям: нужна отдельная полная "
                "проверка пятой ступени с наставником.")
@@ -592,7 +593,7 @@ def _learner_result(stage: int, bottleneck: str | None, stage5_candidate: bool, 
 
 def _result_body(stage: int, bottleneck: str | None, stage5_candidate: bool,
                  qualification: str | None, level_card: dict | None = None, counted: dict | None = None) -> str:
-    """stage5_candidate: all fives in a self-assessment capped below stage 5."""
+    """stage5_candidate: all fives and cp.att >= 4 in a self-assessment capped below stage 5."""
     if qualification:
         body = _qualified_result(qualification, stage, bottleneck, no_gaps=stage5_candidate or stage >= 5)
         return f"{body}\n\n{QUALIFIED_SELF_ASSESSMENT_NOTE}"
@@ -827,8 +828,8 @@ async def answer_clarify(callback: CallbackQuery, state: FSMContext) -> None:
 
 
 async def _ask_attitude_or_finish(message: Message, state: FSMContext, scores: dict) -> None:
-    """The stage-4 self-assessment question goes only to those whose answers reach stage 4."""
-    if ATTITUDE_SLOT not in scores and compute_cp_stage(scores)["stage"] >= 4:
+    """The attitude question goes only to those whose answers reach stage 3 (WP-602 И-66)."""
+    if ATTITUDE_SLOT not in scores and compute_cp_stage(scores)["stage"] >= ATTITUDE_MIN_STAGE:
         await state.set_state(DiagnoseStates.attitude)
         await send_diagnostic_question(message, ATTITUDE_QUESTION, 98)
         return
@@ -837,7 +838,7 @@ async def _ask_attitude_or_finish(message: Message, state: FSMContext, scores: d
 
 @diagnose_router.callback_query(DiagnoseStates.attitude, F.data.startswith(CB_PREFIX + ":"))
 async def answer_attitude(callback: CallbackQuery, state: FSMContext) -> None:
-    """Stage 4 self-assessment answer: stored as its own slice and counted as a question."""
+    """Attitude answer: stored as its own slice and counted as a question."""
     parts = callback.data.split(":")
     if len(parts) < 4 or parts[1] != ATTITUDE_SLOT:
         await callback.answer()

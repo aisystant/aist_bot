@@ -19,10 +19,13 @@ from db.connection import get_learning_pool
 MANDATORY_SLOTS = ["cp.rhy", "cp.wld", "cp.skl", "cp.int", "cp.agt"]  # WP-370: align with PD.FORM.089 v5.0 (17 мая 2026) — cp.iwe → informational
 CP_TTL_DAYS = 180
 
-# Attitude question («Человеку нравится то, чем он занимается»), asked to those who reach stage 4.
-# Since the model of 18.12 (Programs 392c374) it is a stage-4 self-assessment item, not a required
-# one: the answer is stored and shown, it does not change the stage (WP-602 И-45, pilot 18.12.2026).
+# Attitude question («Человеку нравится то, чем он занимается»), asked to those who reach stage 3.
+# It never changes the stage (WP-602 И-45). Since decision LR.DEC.2026-12-23-01 (Programs #97) it is a
+# required item of stage 5 (LR.L5.REQ.07), so it gates the stage-5 sign; on stages 3-4 it is a
+# recommendation, on stages 1-2 it is not asked (LR.DEC.2026-12-23-02, WP-602 И-65, И-66).
 ATTITUDE_SLOT = "cp.att"
+ATTITUDE_MIN_STAGE = 3
+STAGE5_ATTITUDE_MIN = 4
 
 # Stage names by language: single source for /progress, /diagnose and the progress widget.
 STAGE_NAMES = {
@@ -105,14 +108,14 @@ def admission_note(stage) -> str:
 
 
 def learner_role_has_no_gaps(stage, cp_scores) -> bool:
-    """True when the learner-role diagnostic leaves nothing to add: stage 5, or all fives by self-assessment."""
+    """True when the learner-role diagnostic leaves nothing to add: stage 5, or the stage-5 sign (all fives and cp.att >= 4)."""
     if isinstance(stage, int) and stage >= 5:
         return True
     return bool(cp_scores) and compute_cp_stage(cp_scores)["stage5_candidate"]
 
 
 def stage5_signs(stage, cp_scores) -> bool:
-    """All fives in a stored self-assessment whose stage was capped below 5."""
+    """The stage-5 sign (all fives and cp.att >= 4) in a stored self-assessment whose stage was capped below 5."""
     return isinstance(stage, int) and stage < 5 and bool(cp_scores) \
         and compute_cp_stage(cp_scores)["stage5_candidate"]
 
@@ -139,8 +142,9 @@ def compute_cp_stage(cp_scores: dict) -> dict:
     """Stage from a self-assessment: minimum of the five mandatory slices, at most 4.
 
     PD.FORM.089 §6.1 (решение пилота 20.10.2026: cp.agt входит в минимум на всех ступенях).
-    All fives give stage 4 with stage5_candidate=True: the transition 4→5 is checked
-    by the full gate (§5.2), not by the answers alone (WP-385 Ф18.9).
+    All fives with cp.att >= 4 give stage 4 with stage5_candidate=True; without the attitude
+    answer the sign is not set (LR.L5.REQ.07, WP-602 И-65). The transition 4→5 is assigned only
+    by a mentor after the full gate (§5.2), not by the answers alone (WP-385 Ф18.9).
     bottleneck_slot = 'none' from stage 4 (NOT NULL column; no bottleneck on stages 4-5).
     recommended_stream keeps the stored code S1..S4 (= stage; the learning table may carry
     CHECK recommended_stream IN ('S1'..'S4'), activity-hub migration 013). It is a storage
@@ -155,7 +159,7 @@ def compute_cp_stage(cp_scores: dict) -> dict:
         "bottleneck_slot": bottleneck,
         "recommended_stream": f"S{stage}",
         "skip_to_stage": stage,
-        "stage5_candidate": floor >= 5,
+        "stage5_candidate": floor >= 5 and int(cp_scores.get(ATTITUDE_SLOT) or 0) >= STAGE5_ATTITUDE_MIN,
     }
 
 
