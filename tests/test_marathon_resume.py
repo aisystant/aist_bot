@@ -4,6 +4,7 @@ A mock cannot catch the failure this covers: the old schedule query was rejected
 server (`date + bigint`), so nobody could leave the pause and the bot stayed silent.
 """
 
+import importlib
 import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -22,6 +23,7 @@ from db.queries import marathon_newcomer as marathon  # noqa: E402 -- env before
 
 MSK = timezone(timedelta(hours=3))
 USER = 42
+widen_check = importlib.import_module("db.migrations.059_wp7_marathon_queue_lesson_practice")
 
 # Columns and constraints resume_marathon touches, as in migration 025 and production.
 SCHEMA = """
@@ -33,7 +35,7 @@ CREATE TABLE learning.marathon_progress (
 CREATE TABLE learning.marathon_queue (
     id BIGSERIAL PRIMARY KEY, user_id BIGINT NOT NULL,
     day_number INTEGER NOT NULL CHECK (day_number BETWEEN 1 AND 14),
-    content_type TEXT NOT NULL, content_text TEXT,
+    content_type TEXT NOT NULL CHECK (content_type IN ('lesson', 'practice', 'checkin')), content_text TEXT,
     status TEXT NOT NULL DEFAULT 'pending', scheduled_at TIMESTAMPTZ NOT NULL,
     sent_at TIMESTAMPTZ, error TEXT, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     UNIQUE (user_id, day_number, content_type)
@@ -79,6 +81,8 @@ async def pool(postgres, monkeypatch):
     pool = await asyncpg.create_pool(**postgres, server_settings={"timezone": "GMT"})
     await pool.execute("DROP SCHEMA IF EXISTS learning CASCADE")
     await pool.execute(SCHEMA)
+    assert await widen_check.migrate_if_needed(pool) is True
+    assert await widen_check.migrate_if_needed(pool) is False  # production: already widened
 
     async def get_pool():
         return pool
