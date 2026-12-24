@@ -16,8 +16,12 @@ from typing import Optional
 from db.connection import get_learning_pool
 from db.sql_helpers import update as _update_sql
 from config import get_logger
+from core.marathon_content import get_day_text
+from db.queries.users import moscow_now
 
 logger = get_logger(__name__)
+
+MARATHON_DAYS = 14
 
 
 async def is_on_newcomer_marathon(user_id: int) -> bool:
@@ -404,23 +408,27 @@ async def pause_marathon(user_id: int) -> bool:
 
 
 async def resume_marathon(user_id: int, schedule_time: str = "04:00") -> bool:
-    """Снять паузу (status='active') и переставить оставшиеся уроки от завтра.
+    """Снять паузу (status='active') и заново расписать оставшиеся дни от завтра.
 
-    Пересдвиг нужен, чтобы накопившиеся за паузу дни не свалились пачкой:
-    каждый pending-день получает новую дату по порядку, начиная с завтра,
-    в привычное время schedule_time. Check-in = +14 часов от урока.
+    Дни после последнего отправленного занятия получают по одной дате, начиная с
+    завтра, в schedule_time по Москве, чтобы накопленное за паузу не пришло пачкой.
+    Строки очереди создаются заново: пока человек был на паузе, её могли очистить.
     Возвращает True, если был на паузе.
     """
+    hour, minute = map(int, schedule_time.split(":"))
+    first_slot = moscow_now().replace(hour=hour, minute=minute, second=0, microsecond=0) + timedelta(days=1)
+
     pool = await get_learning_pool()
     async with pool.acquire() as conn:
         async with conn.transaction():
-            result = await conn.execute(
+            current_day = await conn.fetchval(
                 '''UPDATE learning.marathon_progress
                    SET status = 'active', updated_at = NOW()
-                   WHERE user_id = $1 AND status = 'paused' ''',
+                   WHERE user_id = $1 AND status = 'paused'
+                   RETURNING current_day''',
                 user_id,
             )
-            if not result or result == "UPDATE 0":
+            if current_day is None:
                 return False
             # Resume counts as activity: days on pause are not missed check-ins, and
             # a missed-check-in episode after the pause starts from today (РП-568 Ф16).
@@ -430,26 +438,33 @@ async def resume_marathon(user_id: int, schedule_time: str = "04:00") -> bool:
                    ON CONFLICT (user_id, activity_date, action_type) DO NOTHING''',
                 user_id,
             )
-            await conn.execute(
-                '''WITH ranked AS (
-                       SELECT DISTINCT day_number,
-                              DENSE_RANK() OVER (ORDER BY day_number) AS rn
-                       FROM learning.marathon_queue
-                       WHERE user_id = $1 AND status = 'pending'
-                   )
-                   UPDATE learning.marathon_queue q
-                   SET scheduled_at = CASE
-                           WHEN q.content_type = 'lesson_practice'
-                           THEN (CURRENT_DATE + r.rn)::timestamp + $2::time
-                           ELSE (CURRENT_DATE + r.rn)::timestamp + $2::time + INTERVAL '14 hours'
-                       END,
-                       error = NULL,
-                       updated_at = NOW()
-                   FROM ranked r
-                   WHERE q.user_id = $1 AND q.day_number = r.day_number
-                     AND q.status = 'pending' ''',
-                user_id, schedule_time,
+            last_sent_day = await conn.fetchval(
+                '''SELECT MAX(day_number) FROM learning.marathon_queue
+                   WHERE user_id = $1 AND status = 'sent' AND content_type <> 'checkin' ''',
+                user_id,
             )
+            next_day = max((last_sent_day or 0) + 1, current_day, 1)
+            await conn.execute(
+                '''DELETE FROM learning.marathon_queue
+                   WHERE user_id = $1 AND status <> 'sent' ''',
+                user_id,
+            )
+            for offset, day in enumerate(range(next_day, MARATHON_DAYS + 1)):
+                await _upsert_day_items(
+                    conn, user_id, day, first_slot + timedelta(days=offset),
+                    {'checkin': get_day_text(day, 'checkin')},
+                )
+            # The pause may have swallowed the evening check-in of the last delivered day;
+            # the marathon is completed through the day-14 one, so it is scheduled again.
+            if last_sent_day:
+                await conn.execute(
+                    '''INSERT INTO learning.marathon_queue
+                       (user_id, day_number, content_type, scheduled_at, content_text)
+                       VALUES ($1, $2, 'checkin', $3, $4)
+                       ON CONFLICT (user_id, day_number, content_type) DO NOTHING''',
+                    user_id, last_sent_day, first_slot - timedelta(days=1) + timedelta(hours=14),
+                    get_day_text(last_sent_day, 'checkin'),
+                )
     return True
 
 
@@ -742,21 +757,26 @@ async def enqueue_day_items(user_id: int, day_number: int, scheduled_at: datetim
         content_texts: опционально {content_type: text} для предзаполнения content_text.
     """
     pool = await get_learning_pool()
+    async with pool.acquire() as conn:
+        await _upsert_day_items(conn, user_id, day_number, scheduled_at, content_texts)
+
+
+async def _upsert_day_items(conn, user_id: int, day_number: int, scheduled_at: datetime, content_texts: dict | None):
+    """Insert or reschedule both queue rows of a day; rows already sent stay sent."""
     lesson_practice_text = (content_texts or {}).get('lesson_practice')
     checkin_text = (content_texts or {}).get('checkin')
-    async with pool.acquire() as conn:
-        await conn.execute(
-            '''INSERT INTO learning.marathon_queue
-               (user_id, day_number, content_type, scheduled_at, content_text)
-               VALUES
-               ($1, $2, 'lesson_practice', $3, $4),
-               ($1, $2, 'checkin',         $3 + INTERVAL '14 hours', $5)
-               ON CONFLICT (user_id, day_number, content_type) DO UPDATE SET
-                   content_text = EXCLUDED.content_text,
-                   scheduled_at = EXCLUDED.scheduled_at,
-                   status = CASE WHEN marathon_queue.status = 'sent' THEN 'sent' ELSE 'pending' END,
-                   sent_at = CASE WHEN marathon_queue.status = 'sent' THEN marathon_queue.sent_at ELSE NULL END,
-                   error = NULL,
-                   updated_at = NOW()''',
-            user_id, day_number, scheduled_at, lesson_practice_text, checkin_text,
-        )
+    await conn.execute(
+        '''INSERT INTO learning.marathon_queue
+           (user_id, day_number, content_type, scheduled_at, content_text)
+           VALUES
+           ($1, $2, 'lesson_practice', $3, $4),
+           ($1, $2, 'checkin',         $3 + INTERVAL '14 hours', $5)
+           ON CONFLICT (user_id, day_number, content_type) DO UPDATE SET
+               content_text = EXCLUDED.content_text,
+               scheduled_at = EXCLUDED.scheduled_at,
+               status = CASE WHEN marathon_queue.status = 'sent' THEN 'sent' ELSE 'pending' END,
+               sent_at = CASE WHEN marathon_queue.status = 'sent' THEN marathon_queue.sent_at ELSE NULL END,
+               error = NULL,
+               updated_at = NOW()''',
+        user_id, day_number, scheduled_at, lesson_practice_text, checkin_text,
+    )
