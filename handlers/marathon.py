@@ -64,7 +64,11 @@ async def start_marathon_flow(user_id: int, reply_msg, schedule_time: str = "04:
         return
 
     if current_status == "paused":
-        resumed = await resume_marathon(user_id, schedule_time)
+        try:
+            resumed = await resume_marathon(user_id, schedule_time)
+        except Exception:
+            logger.exception("[Marathon] resume failed for user_id=%s", user_id)
+            resumed = False
         if resumed:
             await update_intern(user_id, marathon_status="active")
             await reply_msg.answer(

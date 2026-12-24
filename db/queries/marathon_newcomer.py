@@ -454,6 +454,17 @@ async def resume_marathon(user_id: int, schedule_time: str = "04:00") -> bool:
                     conn, user_id, day, first_slot + timedelta(days=offset),
                     {'checkin': get_day_text(day, 'checkin')},
                 )
+            # The pause may have swallowed the evening check-in of the last delivered day;
+            # the marathon is completed through the day-14 one, so it is scheduled again.
+            if last_sent_day:
+                await conn.execute(
+                    '''INSERT INTO learning.marathon_queue
+                       (user_id, day_number, content_type, scheduled_at, content_text)
+                       VALUES ($1, $2, 'checkin', $3, $4)
+                       ON CONFLICT (user_id, day_number, content_type) DO NOTHING''',
+                    user_id, last_sent_day, first_slot - timedelta(days=1) + timedelta(hours=14),
+                    get_day_text(last_sent_day, 'checkin'),
+                )
     return True
 
 

@@ -132,8 +132,9 @@ async def test_resume_schedules_remaining_days(pool, pending_days):
         """SELECT scheduled_at, content_text FROM learning.marathon_queue
            WHERE content_type = 'checkin' ORDER BY day_number"""
     )
-    assert len(checkins) == 10 and all(row["content_text"] for row in checkins)
-    assert checkins[0]["scheduled_at"] - lessons[0]["scheduled_at"] == timedelta(hours=14)
+    assert len(checkins) == 11 and all(row["content_text"] for row in checkins)  # day 4 and 5..14
+    assert checkins[1]["scheduled_at"] - lessons[0]["scheduled_at"] == timedelta(hours=14)
+    assert lessons[0]["scheduled_at"] - checkins[0]["scheduled_at"] == timedelta(hours=10)
     assert [row["day_number"] for row in await _lessons(pool, "sent")] == [1, 2, 3, 4]
 
 
@@ -145,6 +146,18 @@ async def test_resume_before_first_lesson_starts_from_day_one(pool):
 
     lessons = await _lessons(pool, "pending")
     assert [row["day_number"] for row in lessons] == list(range(1, 15))
+
+
+@pytest.mark.asyncio
+async def test_resume_after_last_lesson_keeps_its_checkin(pool):
+    await _seed(pool, current_day=14, sent_days=range(1, 15))
+
+    assert await marathon.resume_marathon(USER) is True
+
+    pending = await pool.fetch(
+        "SELECT day_number, content_type FROM learning.marathon_queue WHERE status = 'pending'"
+    )
+    assert [tuple(row) for row in pending] == [(14, "checkin")]
 
 
 @pytest.mark.asyncio
