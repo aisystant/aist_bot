@@ -212,6 +212,15 @@ async def _bootstrap_learning_schema() -> None:
     except Exception as _e:
         logger.warning(f"⚠️ Migration 036 skipped: {_e}")
 
+    # WP-7: a queue table created by 025 rejects 'lesson_practice' rows.
+    try:
+        _m059 = _il.import_module("db.migrations.059_wp7_marathon_queue_lesson_practice")
+        _lpool = await get_learning_pool()
+        if await _m059.migrate_if_needed(_lpool):
+            logger.info("✅ Migration 059: marathon_queue now accepts lesson_practice")
+    except Exception as _e:
+        logger.warning(f"⚠️ Migration 059 skipped: {_e}")
+
 
 async def main():
     global state_machine
