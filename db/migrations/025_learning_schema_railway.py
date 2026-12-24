@@ -194,7 +194,7 @@ async def migrate():
                 user_id      BIGINT     NOT NULL,
                 day_number   INTEGER    NOT NULL CHECK (day_number BETWEEN 1 AND 14),
                 content_type TEXT       NOT NULL DEFAULT 'lesson'
-                             CHECK (content_type IN ('lesson', 'practice', 'checkin')),
+                             CHECK (content_type IN ('lesson', 'practice', 'checkin', 'lesson_practice')),
                 content_ref  TEXT,
                 content_text TEXT,
                 status       TEXT       NOT NULL DEFAULT 'pending'
