@@ -7,8 +7,8 @@ Usage:
     AISYSTANT_BASE_URL=https://aisystant.system-school.ru \
     AISYSTANT_TECH_PASSWORD=<secret> \
         python3 scripts/admin_link_user.py \
-            --chat-id 317106357 \
-            --email alexandreteterin@gmail.com \
+            --chat-id <telegram_chat_id> \
+            --email <user_email> \
             [--dry-run]
 """
 
