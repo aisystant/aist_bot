@@ -145,7 +145,7 @@ async def start_marathon_flow(user_id: int, reply_msg, schedule_time: str = "04:
         else f"Первое занятие и все последующие приходят ежедневно в {schedule_time} МСК."
     )
     await reply_msg.answer(
-        "🚀 Добро пожаловать в марафон «Первые шаги в IWE»!\n\n"
+        "🚀 Добро пожаловать в марафон «Ритмичность»!\n\n"
         "14 дней × 20 мин/день, можно ставить паузу.\n\n"
         "Утром — теория и практика (один конкретный шаг), вечером — чек-ин.\n\n"
         f"📅 {first_lesson_note}\n\n"
@@ -517,7 +517,7 @@ async def callback_marathon_checkin(callback: CallbackQuery):
 
     if is_completed:
         await callback.message.answer(
-            "🎉 Поздравляем с завершением марафона «Первые шаги в IWE»!\n\n"
+            "🎉 Поздравляем с завершением марафона «Ритмичность»!\n\n"
             "14 дней пройдено — ты молодец! Ты освоил базовые инструменты "
             "системного развития.\n\n"
             "📋 /marathon_progress — посмотреть статистику\n"
