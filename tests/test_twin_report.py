@@ -58,6 +58,12 @@ def test_missing_sources_are_not_shown_as_zero(screen):
     assert "Рассчитано" not in text and "последнее учтённое" not in text
 
 
+@pytest.mark.parametrize("stored, shown", [(0, "не измерено"), (3, "3")])
+def test_stored_training_zero_is_not_a_measurement(stored, shown):
+    for text in _screens({**COLLECTED, "2_3_practice": {"training_passed_total": stored}}, DERIVED):
+        assert f"тренировок — {shown}\n" in text
+
+
 def test_components_without_weights_from_an_older_calculation():
     derived = {"3_10_integral": {"index": 50, "components": {"regularity": 60}}}
 
