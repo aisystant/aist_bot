@@ -106,14 +106,15 @@ def learning_lines(collected: dict) -> list[str]:
 
     The collector omits lessons and digests while they are zero, so absent means 0 once it has
     collected the person at all (2_4_time is always written then). It does not collect passed
-    trainings, so without a value they are unknown.
+    trainings. A stored 0 is usually left over from the retired nightly bot sync and cannot be told
+    from a count made by the on-push sync, so it reads as unknown.
     """
     courses = _as_dict(collected.get("2_2_courses"))
     practice = _as_dict(collected.get("2_3_practice"))
     missing = 0 if collected.get("2_4_time") else None
     lessons = _count(courses.get("marathon_steps_total", missing))
     digests = _count(courses.get("feed_completed_total", missing))
-    training = _count(practice.get("training_passed_total"))
+    training = _count(practice.get("training_passed_total") or None)
     return [
         f"📚 Пройдено в боте: занятий — {lessons}, дайджестов — {digests}, тренировок — {training}",
         "Здесь только формальные действия в боте, это не вывод о вашем обучении",
