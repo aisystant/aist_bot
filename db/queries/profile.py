@@ -560,6 +560,23 @@ async def delete_all_user_data(chat_id: int) -> dict:
     else:
         result['learning_onboarding_state'] = 0
 
+    # WP-602 F18: the stage evaluator's nightly answers, keyed by account_id. The table belongs to the
+    # platform (neon-migrations 334), so a database without it holds no such rows: skip, not a failure.
+    result['learning_stage_requirement_check'] = 0
+    if account_id:
+        try:
+            learning_checks_pool = await get_learning_pool()
+            async with learning_checks_pool.acquire() as checksconn:
+                deleted = await checksconn.execute(
+                    'DELETE FROM learning.stage_requirement_check WHERE account_id = $1::uuid',
+                    account_id
+                )
+                result['learning_stage_requirement_check'] = _parse_delete_count(deleted)
+        except asyncpg.exceptions.UndefinedTableError:
+            logger.warning("[DELETE] learning.stage_requirement_check does not exist, skipping")
+        except Exception as e:
+            _record_required_cleanup_failure(failures, "learning.stage_requirement_check", e)
+
     # WP-253 lift-and-shift: discourse_accounts (основной пул, выше) → club_account
     # (community пул) — ключ chat_id напрямую, без account_id (db/queries/discourse.py).
     try:
