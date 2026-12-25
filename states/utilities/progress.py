@@ -478,7 +478,7 @@ class ProgressState(BaseState):
             if await has_active_marathon_progress(chat_id):
                 await self.send(
                     user,
-                    "🏃 У тебя активный марафон «Первые шаги в IWE».\n\n"
+                    "🏃 У тебя активный марафон «Ритмичность».\n\n"
                     "📊 Статистика марафона: /marathon_progress"
                 )
                 return

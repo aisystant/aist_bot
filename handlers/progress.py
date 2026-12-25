@@ -58,7 +58,7 @@ async def cmd_progress(message: Message, state: FSMContext = None):
     if intern and intern.get('marathon_status') == 'active':
         if await has_active_marathon_progress(message.chat.id):
             await message.answer(
-                "🏃 У тебя активный марафон «Первые шаги в IWE».\n\n"
+                "🏃 У тебя активный марафон «Ритмичность».\n\n"
                 "📊 Статистика марафона: /marathon_progress"
             )
             return
