@@ -32,7 +32,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 _DT = datetime(2026, 8, 8, 12, 0, 0)
 
 
-def _mock_callback(data: str, chat_id: int = 317106357):
+def _mock_callback(data: str, chat_id: int = 1000000001):
     callback = AsyncMock()
     callback.data = data
     callback.from_user = MagicMock(id=chat_id)
@@ -91,7 +91,7 @@ async def test_x3_closes_first_no_event():
 async def test_x2_closes_second_after_x3():
     """Х3 уже закрыт до вызова -> подтверждение последнего пункта Х2 логирует onboarding_completed."""
     bot = AsyncMock()
-    chat_id = 317106357
+    chat_id = 1000000001
 
     with patch("core.onboarder.storage.mark_x2_done", new_callable=AsyncMock,
                return_value={"newly_marked": True,
@@ -119,7 +119,7 @@ async def test_x2_closes_second_after_x3():
 async def test_x2_closes_first_no_event():
     """Х3 ещё не закрыт -> подтверждение последнего пункта Х2 НЕ логирует onboarding_completed."""
     bot = AsyncMock()
-    chat_id = 317106357
+    chat_id = 1000000001
 
     with patch("core.onboarder.storage.mark_x2_done", new_callable=AsyncMock,
                return_value={"newly_marked": True,
@@ -172,7 +172,7 @@ async def test_x2_finish_double_click_no_duplicate_event():
     newly_marked=False -> ни x2_completed, ни onboarding_completed не логируются,
     поздравление не дублируется (атомарный контракт review High)."""
     bot = AsyncMock()
-    chat_id = 317106357
+    chat_id = 1000000001
 
     with patch("core.onboarder.storage.mark_x2_done", new_callable=AsyncMock,
                return_value={"newly_marked": False,

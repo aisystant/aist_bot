@@ -227,7 +227,7 @@ async def test_single_source_failure_isolated():
     from db.queries import onboarding_facts as mod
     persona_conn = MagicMock()
     persona_conn.fetchrow = AsyncMock(
-        return_value={"telegram_id": 317106357, "created_at": _DT})
+        return_value={"telegram_id": 1000000001, "created_at": _DT})
     learning_conn = MagicMock()
     learning_conn.fetchrow = AsyncMock(side_effect=RuntimeError("learning down"))
     dev_conn = MagicMock()
@@ -269,7 +269,7 @@ async def test_done_queue_row_confirms_guide_issued():
     from db.queries import onboarding_facts as mod
     persona_conn = MagicMock()
     persona_conn.fetchrow = AsyncMock(
-        return_value={"telegram_id": 317106357, "created_at": _DT})
+        return_value={"telegram_id": 1000000001, "created_at": _DT})
     learning_conn = MagicMock()
     learning_conn.fetchrow = AsyncMock(return_value={"done_at": _DT, "total": 2})
     dev_conn = MagicMock()

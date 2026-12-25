@@ -19,7 +19,7 @@ from core.tier_config import UITier
 async def test_tip_suppressed_when_gap_open():
     with patch("core.onboarder.storage.get_status", new_callable=AsyncMock,
                return_value={"x2_done": False, "x3_done": False}):
-        tip = await _get_random_tip(UITier.T1, "ru", 317106357)
+        tip = await _get_random_tip(UITier.T1, "ru", 1000000001)
 
     assert tip == ""
 
@@ -28,7 +28,7 @@ async def test_tip_suppressed_when_gap_open():
 async def test_tip_shown_when_gap_closed():
     with patch("core.onboarder.storage.get_status", new_callable=AsyncMock,
                return_value={"x2_done": True, "x3_done": True}):
-        tip = await _get_random_tip(UITier.T1, "ru", 317106357)
+        tip = await _get_random_tip(UITier.T1, "ru", 1000000001)
 
     assert tip != ""
     assert "welcome.tips." not in tip  # реальный текст, не сырой i18n-ключ
