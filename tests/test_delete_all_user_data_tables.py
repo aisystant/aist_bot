@@ -846,6 +846,47 @@ def test_f12_learning_and_secrets_tables_must_exist(monkeypatch, pool, fragment,
     assert raised.value.failed_components == (component,)
 
 
+_STAGE_CHECK_DELETE = "DELETE FROM learning.stage_requirement_check WHERE account_id = $1::uuid"
+
+
+def test_stage_checks_deleted(monkeypatch):
+    conns = _f12_setup(monkeypatch, delete_count=2)
+
+    result = asyncio.run(delete_all_user_data(_F12_CHAT_ID))
+
+    assert conns["learning"].executed.count((_STAGE_CHECK_DELETE, (_F12_ACCOUNT_ID,))) == 1
+    assert result["learning_stage_requirement_check"] == 2
+
+
+def test_stage_checks_no_account(monkeypatch):
+    conns = _f12_setup(monkeypatch, account_id=None)
+
+    result = asyncio.run(delete_all_user_data(_F12_CHAT_ID))
+
+    assert not any("stage_requirement_check" in sql for sql, _args in conns["learning"].executed)
+    assert result["learning_stage_requirement_check"] == 0
+
+
+def test_stage_checks_refusal(monkeypatch):
+    error = asyncpg.exceptions.InsufficientPrivilegeError("permission denied")
+    _f12_setup(monkeypatch, injected=("learning", _STAGE_CHECK_DELETE, error))
+
+    with pytest.raises(IncompleteUserDataDeletion) as raised:
+        asyncio.run(delete_all_user_data(_F12_CHAT_ID))
+
+    assert raised.value.failed_components == ("learning.stage_requirement_check",)
+    assert "persona_ory_identity" not in raised.value.partial_result
+
+
+def test_stage_checks_no_table(monkeypatch):
+    error = asyncpg.exceptions.UndefinedTableError("relation does not exist")
+    _f12_setup(monkeypatch, injected=("learning", _STAGE_CHECK_DELETE, error))
+
+    result = asyncio.run(delete_all_user_data(_F12_CHAT_ID))
+
+    assert result["learning_stage_requirement_check"] == 0
+
+
 def _rendered_log(caplog) -> str:
     """Every record as the formatter prints it, traceback included (exc_info is rendered)."""
     formatter = logging.Formatter("%(message)s")
