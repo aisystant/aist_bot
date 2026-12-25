@@ -14,8 +14,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 def _mock_message():
     message = AsyncMock()
-    message.chat = MagicMock(id=317106357)
-    message.from_user = MagicMock(id=317106357)
+    message.chat = MagicMock(id=1000000001)
+    message.from_user = MagicMock(id=1000000001)
     message.answer = AsyncMock()
     return message
 

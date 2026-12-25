@@ -111,7 +111,7 @@ async def test_deeplink_save_error_is_fail_open():
 async def test_onboarding_started_carries_source():
     """handle() кладёт source в payload onboarding_started и фиксирует его в контексте."""
     message = AsyncMock()
-    intern = {"chat_id": 317106357, "language": "ru"}
+    intern = {"chat_id": 1000000001, "language": "ru"}
 
     with patch("core.onboarder.storage.get_onboarding_context", new_callable=AsyncMock,
                return_value={"entry_source": "guide-kit"}), \
@@ -136,7 +136,7 @@ async def test_onboarding_started_carries_source():
 async def test_onboarding_started_default_source_bot():
     """Без deep-link'а source = bot (дефолт)."""
     message = AsyncMock()
-    intern = {"chat_id": 317106357, "language": "ru"}
+    intern = {"chat_id": 1000000001, "language": "ru"}
 
     with patch("core.onboarder.storage.get_onboarding_context", new_callable=AsyncMock,
                return_value={}), \
@@ -157,7 +157,7 @@ async def test_onboarding_started_default_source_bot():
 async def test_x2_events_carry_source():
     """x2_completed и onboarding_completed из финиша Х2 несут source из контекста."""
     bot = AsyncMock()
-    chat_id = 317106357
+    chat_id = 1000000001
 
     with patch("core.onboarder.storage.get_status", new_callable=AsyncMock,
                return_value={"x2_done": True, "x3_done": True}), \
@@ -184,7 +184,7 @@ async def test_x3_events_carry_source():
     """x3_completed и onboarding_completed из подтверждения Х3 несут source из контекста."""
     callback = AsyncMock()
     callback.data = "x3_confirm:marathon:0"
-    callback.from_user = MagicMock(id=317106357)
+    callback.from_user = MagicMock(id=1000000001)
     callback.message = AsyncMock()
 
     with patch("core.onboarder.storage.mark_x3_done", new_callable=AsyncMock,
@@ -210,7 +210,7 @@ async def test_x3_events_default_source_bot():
     """Контекст без entry_source → события несут source=bot."""
     callback = AsyncMock()
     callback.data = "x3_confirm:marathon:0"
-    callback.from_user = MagicMock(id=317106357)
+    callback.from_user = MagicMock(id=1000000001)
     callback.message = AsyncMock()
 
     with patch("core.onboarder.storage.mark_x3_done", new_callable=AsyncMock,
@@ -265,9 +265,9 @@ async def test_fast_registration_event_carries_deeplink_source():
     intern = {"onboarding_completed": False, "current_context": {}}
     message = AsyncMock()
     message.text = "/start src_mcp-claude"
-    message.chat.id = 317106357
+    message.chat.id = 1000000001
     message.from_user = MagicMock(
-        id=317106357,
+        id=1000000001,
         language_code="ru",
         first_name="Test",
         username=None,
@@ -309,7 +309,7 @@ async def test_fsm_registration_event_carries_persisted_source():
         "current_context": {"onboarding": {"entry_source": "web"}},
     }
     callback = AsyncMock()
-    callback.message.chat.id = 317106357
+    callback.message.chat.id = 1000000001
     state = AsyncMock()
 
     with patch("handlers.onboarding.update_intern", new_callable=AsyncMock), \
@@ -347,8 +347,8 @@ async def test_returning_user_deeplink_does_not_emit_new_registration():
     }
     message = AsyncMock()
     message.text = "/start src_web"
-    message.chat.id = 317106357
-    message.from_user = MagicMock(id=317106357)
+    message.chat.id = 1000000001
+    message.from_user = MagicMock(id=1000000001)
     state = AsyncMock()
 
     with patch("handlers.onboarding.get_intern", new_callable=AsyncMock,

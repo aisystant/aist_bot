@@ -224,7 +224,7 @@ async def test_fail_open_on_db_error(monkeypatch):
 
 # ─────────────────── интеграция с точками onboarding_completed ───────────────────
 
-def _mock_callback(data: str, chat_id: int = 317106357):
+def _mock_callback(data: str, chat_id: int = 1000000001):
     callback = AsyncMock()
     callback.data = data
     callback.from_user = MagicMock(id=chat_id)
@@ -251,7 +251,7 @@ async def test_x3_completion_assigns_default_qualification():
         from handlers.onboarding import on_x3_confirm
         await on_x3_confirm(callback)
 
-    mock_qual.assert_awaited_once_with(317106357)
+    mock_qual.assert_awaited_once_with(1000000001)
 
 
 @pytest.mark.asyncio
@@ -280,7 +280,7 @@ async def test_x3_first_no_qualification_call():
 async def test_x2_completion_assigns_default_qualification():
     """Х3 закрыт → финиш Х2 (onboarding_completed) вызывает назначение квалификации."""
     bot = AsyncMock()
-    chat_id = 317106357
+    chat_id = 1000000001
 
     with patch("core.onboarder.storage.mark_x2_done", new_callable=AsyncMock,
                return_value={"newly_marked": True,
@@ -330,7 +330,7 @@ async def test_qualification_error_does_not_break_x3_flow():
 async def test_qualification_error_does_not_break_x2_flow():
     """Fail-open: ensure_default_qualification упал → финиш Х2 отправляет поздравление."""
     bot = AsyncMock()
-    chat_id = 317106357
+    chat_id = 1000000001
 
     with patch("core.onboarder.storage.mark_x2_done", new_callable=AsyncMock,
                return_value={"newly_marked": True,

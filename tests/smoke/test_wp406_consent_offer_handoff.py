@@ -15,7 +15,7 @@ import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
 
-def _mock_callback(user_id: int = 317106357) -> MagicMock:
+def _mock_callback(user_id: int = 1000000001) -> MagicMock:
     callback = MagicMock()
     callback.from_user = MagicMock(id=user_id)
     callback.answer = AsyncMock()
