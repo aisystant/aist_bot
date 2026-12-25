@@ -19,6 +19,9 @@ from aiogram.filters import Command
 from db.queries import get_intern
 from core.learner_stage import StageSources, learner_stage, load_stage_sources, stage_text
 from core.qualification import degree_from_profile, qualified_level
+from core.twin_report import (
+    activity_lines, agency_lines, ai_chats_total, footer_lines, it_level_text, learning_lines,
+)
 from handlers.dt_indicators import DTGroup
 from helpers.typing_indicator import keep_typing
 from i18n import t
@@ -101,47 +104,6 @@ def _profile_text(profile: dict, lang: str, intern: dict = None, stage_sources: 
         stage_info = learner_stage(derived, degree_record, stage_sources, datetime.now(timezone.utc))
         stage = stage_text(stage_info, lang) if stage_info else t('twin.not_set', lang)
 
-    # ── Agency index ──
-    # IND.3.10.1 Интегральный индекс агентности
-    # Писатель: profiler/scripts/dt_calc.py:calc_integral_agency_index (R28 Профилировщик, AISYS.018)
-    # Триггер расчёта: dt_sync (cron 04:30 MSK) + /dt_sync on-demand. Event-driven — WP-218 Ф6 (blocked: WP-73).
-    # WP-218 hotfix: /twin — stateless витрина, никаких локальных вычислений.
-    agency = derived.get(DTGroup.INTEGRAL) or {}
-    agency_index = agency.get("index")
-    agency_text = f"{round(agency_index)}/100" if agency_index is not None else "—"
-
-    # ── Activity from 2_4_time ──
-    time_data = collected.get("2_4_time", {}) or {}
-    ev_7d = time_data.get("events_last_7d", 0) or 0
-    ev_30d = time_data.get("events_last_30d", 0) or 0
-    active_days = time_data.get("active_days", 0) or 0
-
-    # ── Learning from 2_2_courses + 2_3_practice ──
-    courses_data = collected.get("2_2_courses", {}) or {}
-    practice_data = collected.get("2_3_practice", {}) or {}
-    lessons = courses_data.get("marathon_steps_total", 0) or 0
-    digests = courses_data.get("feed_completed_total", 0) or 0
-    training = practice_data.get("training_passed_total", 0) or 0
-
-    # ── Coding from 2_6_coding ──
-    coding = collected.get("2_6_coding", {}) or {}
-    code_7d_raw = coding.get("coding_seconds_7d")
-    code_30d_raw = coding.get("coding_seconds_30d")
-    code_7d = round(code_7d_raw / 3600, 1) if code_7d_raw is not None else None
-    code_30d = round(code_30d_raw / 3600, 1) if code_30d_raw is not None else None
-    code_7d_text = f"{code_7d}ч" if code_7d is not None else "—"
-    code_30d_text = f"{code_30d}ч" if code_30d is not None else "—"
-
-    # ── Agency components (v1) ──
-    components = agency.get("components") or {}
-    comp_parts = []
-    for key, label in [("regularity", "регулярность"), ("activity", "активность"),
-                       ("learning", "развитие"), ("notifications", "уведомления"),
-                       ("longevity", "длительность")]:
-        val = components.get(key)
-        if val is not None:
-            comp_parts.append(f"{label}={round(val)}")
-
     # ── 3_1_agency: слоты в неделю ──
     # IND.3.1.02 Доля дней со слотом (регулярность)
     agency_group = derived.get(DTGroup.AGENCY) or {}
@@ -153,12 +115,6 @@ def _profile_text(profile: dict, lang: str, intern: dict = None, stage_sources: 
     mastery_group = derived.get(DTGroup.MASTERY) or {}
     multiplier_today = mastery_group.get("multiplier_today")
     multiplier_7d = mastery_group.get("multiplier_7d_avg")
-
-    # ── 3_9_it_level: IT-уровень ──
-    # IND.3.9 IT competency level
-    # TODO: stale key — metamodel has DTGroup.AI_USAGE ("3_9_ai_usage"), not "3_9_it_level"
-    it_group = derived.get("3_9_it_level") or {}
-    it_level = it_group.get("it_level")
 
     # ── 3_12_delivery_style: стиль доставки ──
     # IND.3.12 Preference model
@@ -206,15 +162,6 @@ def _profile_text(profile: dict, lang: str, intern: dict = None, stage_sources: 
         roles = []
     roles_text = ", ".join(roles) if roles else t('twin.not_set_plural', lang)
 
-    # ── Engine version + calculated_at (WP-218 метамодельная трассируемость) ──
-    # Источник: profiler calculate_derived() → digital_twins.data['3_derived']
-    # Показываем пользователю, что цифры — это снимок ЦД на момент calculated_at,
-    # а не произвольное вычисление в интерфейсе.
-    engine_ver = derived.get("engine_version", "")
-    calc_at_iso = derived.get("calculated_at") or ""
-    calc_at = calc_at_iso[:16].replace("T", " ") if calc_at_iso else ""
-    engine_line = f"IND.3.10.1 · рассчитано {calc_at} · engine v{engine_ver}" if engine_ver else ""
-
     # ── User name ──
     name = intern.get('name', '') if intern else ''
 
@@ -226,10 +173,10 @@ def _profile_text(profile: dict, lang: str, intern: dict = None, stage_sources: 
     lines.append(f"🎓 {t('twin.degree_label', lang)}: {_display_degree(degree)}")
     if stage is not None:
         lines.append(f"⚡ {t('twin.stage_label', lang)}: {stage}")
-    lines.append(f"🎯 Агентность: {agency_text}")
+    lines.extend(agency_lines(derived))
     lines.append("")
-    lines.append(f"📊 Активность: {ev_7d} событий/7д  |  {ev_30d}/30д  |  {active_days} активных дней")
-    lines.append(f"📚 Развитие: {lessons} занятий  |  {digests} дайджестов  |  {training} тренировок")
+    lines.extend(activity_lines(collected, derived))
+    lines.extend(learning_lines(collected))
     lines.append("")
 
     # ── v2.0 Profiler metrics (9 new indicators) ──
@@ -244,18 +191,16 @@ def _profile_text(profile: dict, lang: str, intern: dict = None, stage_sources: 
     lines.append(f"📊 Мультипликатор: сегодня {mult_today}  |  усл. 7д {mult_7d}")
 
     # Group 3_9, 3_12, 3_13, 3_14: Other indicators (IT level, delivery style, notifications, autonomy)
-    it_text = f"{round(it_level)}" if it_level is not None else "—"
     delivery_text = str(delivery_format).title() if delivery_format else "—"
     notif_text = f"{round(notif_score, 2)}/100" if notif_score is not None else "—"
     auto_text = f"{round(autonomy_score, 2)}/100" if autonomy_score is not None else "—"
-    lines.append(f"🔧 IT: {it_text}  |  Стиль: {delivery_text}  |  Отклик: {notif_text}  |  Автономия: {auto_text}")
+    lines.append(f"🔧 ИТ-уровень: {it_level_text(derived)}  |  Стиль: {delivery_text}  |  Отклик: {notif_text}  |  Автономия: {auto_text}")
     lines.append("")
 
     lines.append(f"🎯 {t('twin.objective_label', lang)}: {objective}")
     lines.append(f"👤 {t('twin.roles_label', lang)}: {roles_text}")
-    if engine_line:
-        lines.append("")
-        lines.append(f"_{engine_line}_")
+    lines.append("")
+    lines.extend(footer_lines(collected, derived))
 
     return "\n".join(lines)
 
@@ -564,9 +509,6 @@ def _build_me_dashboard(engagement: dict, intern: dict, lang: str,
     """Compact dashboard из 2_collected + 3_derived + DT profile."""
     name = (intern or {}).get('name', '') or 'Участник'
 
-    courses = engagement.get('2_2_courses') or {}
-    practice = engagement.get('2_3_practice') or {}
-    time_data = engagement.get('2_4_time') or {}
     coding = engagement.get('2_6_coding') or {}
     iwe = engagement.get('2_7_iwe') or {}
     derived = engagement.get('_derived') or {}
@@ -583,27 +525,11 @@ def _build_me_dashboard(engagement: dict, intern: dict, lang: str,
     if stage_info:
         lines.append(f"⚡ {t('twin.stage_label', lang)}: {stage_text(stage_info, lang)}")
 
-    # Agency index
-    # IND.3.10.1 Интегральный индекс агентности
-    # Писатель: profiler/scripts/dt_calc.py:calc_integral_agency_index (WP-218)
-    integral = derived.get('3_10_integral') or {}
-    agency_index = integral.get('index')
-    if agency_index is not None:
-        lines.append(f"🎯 Агентность: {round(agency_index)}/100")
-
+    lines.extend(agency_lines(derived))
     lines.append("")
 
-    # Activity
-    events_7d = time_data.get('events_last_7d', 0) or 0
-    events_30d = time_data.get('events_last_30d', 0) or 0
-    active_days = time_data.get('active_days', 0) or 0
-    lines.append(f"📊 Активность: {events_7d} событий/7д  |  {events_30d}/30д  |  {active_days} активных дней")
-
-    # Learning
-    marathon = courses.get('marathon_steps_total', 0) or 0
-    feed = courses.get('feed_completed_total', 0) or 0
-    training = practice.get('training_passed_total', 0) or 0
-    lines.append(f"📚 Развитие: {marathon} занятий  |  {feed} дайджестов  |  {training} тренировок")
+    lines.extend(activity_lines(engagement, derived))
+    lines.extend(learning_lines(engagement))
 
     # Coding (WakaTime)
     if coding and coding.get('coding_seconds_7d', 0):
@@ -671,9 +597,6 @@ def _build_me_dashboard(engagement: dict, intern: dict, lang: str,
         mult_7d_t = f"{round(multiplier_7d, 2)}x" if multiplier_7d is not None else "—"
         lines.append(f"📊 Мультипликатор: сегодня {mult_today_t}  |  усл. 7д {mult_7d_t}")
 
-    # TODO: stale key — metamodel has DTGroup.AI_USAGE ("3_9_ai_usage"), not "3_9_it_level"
-    it_group = derived.get('3_9_it_level') or {}
-    it_level = it_group.get('it_level')
     # TODO: stale key — group "3_12_delivery_style" not in metamodel (metamodel ends at 3_11_diagnostic)
     delivery_group = derived.get('3_12_delivery_style') or {}
     delivery_format = delivery_group.get('format')
@@ -683,31 +606,14 @@ def _build_me_dashboard(engagement: dict, intern: dict, lang: str,
     # TODO: stale key — group "3_14_learning_autonomy" not in metamodel
     autonomy_group = derived.get('3_14_learning_autonomy') or {}
     autonomy_score = autonomy_group.get('score')
-    if any(v is not None for v in (it_level, delivery_format, notif_score, autonomy_score)):
-        it_t = f"{round(it_level)}" if it_level is not None else "—"
+    if any(v is not None for v in (derived.get('3_9_it_level'), delivery_format, notif_score, autonomy_score)):
         delivery_t = str(delivery_format).title() if delivery_format else "—"
         notif_t = f"{round(notif_score, 2)}/100" if notif_score is not None else "—"
         auto_t = f"{round(autonomy_score, 2)}/100" if autonomy_score is not None else "—"
-        lines.append(f"🔧 IT: {it_t}  |  Стиль: {delivery_t}  |  Отклик: {notif_t}  |  Автономия: {auto_t}")
+        lines.append(f"🔧 ИТ-уровень: {it_level_text(derived)}  |  Стиль: {delivery_t}  |  Отклик: {notif_t}  |  Автономия: {auto_t}")
 
-    # Agency components
-    components = integral.get('components') or {}
-    if components:
-        comp_parts = []
-        for key, label in [("regularity", "регулярность"), ("activity", "активность"),
-                           ("learning", "развитие"), ("notifications", "уведомления"),
-                           ("longevity", "стаж")]:
-            val = components.get(key)
-            if val is not None:
-                comp_parts.append(f"{label}={round(val)}")
-        if comp_parts:
-            lines.append(f"\n🧩 Компоненты: {', '.join(comp_parts)}")
-
-    # Engine version
-    engine_v = derived.get('engine_version', '')
-    calc_at = derived.get('calculated_at', '')[:10] if derived.get('calculated_at') else ''
-    if engine_v:
-        lines.append(f"\n_engine v{engine_v} | {calc_at}_")
+    lines.append("")
+    lines.extend(footer_lines(engagement, derived))
 
     return '\n'.join(lines)
 
@@ -1255,10 +1161,11 @@ async def _handle_insights(message: Message, intern: dict, lang: str):
         f"Passed: {practice.get('training_passed_total', 0)}, "
         f"Assessments: {practice.get('assessments_total', 0)}, "
         f"Marathon tasks: {practice.get('marathon_tasks_total', 0)}\n"
-        f"Bot active days: {time_data.get('active_days', 0)} (bot only, not total), "
-        f"Bot events last 7d: {time_data.get('events_last_7d', 0)}, "
-        f"Bot events last 30d: {time_data.get('events_last_30d', 0)}, "
-        f"AI chats in bot: {time_data.get('ai_chats_total', 0)}"
+        f"AI chats in bot: {ai_chats_total(time_data)}\n"
+        f"[ALL CHANNELS — IWE, bot, LMS and club together]\n"
+        f"Active days: {time_data.get('active_days', 0)}, "
+        f"Events last 7d: {time_data.get('events_last_7d', 0)}, "
+        f"Events last 30d: {time_data.get('events_last_30d', 0)}"
     )
 
     # Notifications (WP-152 Ф4 — IND.2.5)
@@ -1472,10 +1379,11 @@ async def _handle_insights_detailed(message: Message, intern: dict, lang: str):
         f"Passed: {practice.get('training_passed_total', 0)}, "
         f"Assessments: {practice.get('assessments_total', 0)}, "
         f"Marathon tasks: {practice.get('marathon_tasks_total', 0)}\n"
-        f"Bot active days: {time_data.get('active_days', 0)} (bot only, not total), "
-        f"Bot events last 7d: {time_data.get('events_last_7d', 0)}, "
-        f"Bot events last 30d: {time_data.get('events_last_30d', 0)}, "
-        f"AI chats in bot: {time_data.get('ai_chats_total', 0)}"
+        f"AI chats in bot: {ai_chats_total(time_data)}\n"
+        f"[ALL CHANNELS — IWE, bot, LMS and club together]\n"
+        f"Active days: {time_data.get('active_days', 0)}, "
+        f"Events last 7d: {time_data.get('events_last_7d', 0)}, "
+        f"Events last 30d: {time_data.get('events_last_30d', 0)}"
     )
 
     if coding:
