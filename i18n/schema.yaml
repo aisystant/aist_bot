@@ -1227,6 +1227,30 @@ settings:
     ru: "Не знаю такого пояса. Напиши, например, Europe/Moscow или Asia/Nicosia."
     en: "I don't know this zone. Try, for example, Europe/Moscow or Asia/Nicosia."
 
+  notifications_label:
+    ru: "Уведомления"
+    en: "Notifications"
+
+  notifications_intro:
+    ru: "Нажми на кнопку, чтобы включить или выключить вид уведомлений. Если выключить вид, его сообщения, которые уже ждут отправки, отменятся. Сообщения об оплате и о конце подписки приходят всегда."
+    en: "Tap a button to turn a kind of notification on or off. Turning a kind off also cancels its messages that are already waiting to be sent. Messages about payments and the end of your subscription always arrive."
+
+  notifications_nudges_off:
+    ru: "Подбадривание сейчас выключено целиком, поэтому подсказки об учёбе не приходят. Включить: Настройки → Подключения → Подбадривание."
+    en: "Nudges are switched off as a whole, so study hints do not arrive. Turn them on in Settings → Connections → Nudges."
+
+  notifications_no_access:
+    ru: "Чтобы управлять уведомлениями, войди в аккаунт МИМ."
+    en: "Sign in with your MIM account to manage notifications."
+
+  notifications_unavailable:
+    ru: "Не получилось связаться с платформой. Попробуй чуть позже."
+    en: "Could not reach the platform. Please try a bit later."
+
+  notifications_not_saved:
+    ru: "Не получилось подтвердить, что выбор сохранён. Проверь кнопки ниже и попробуй ещё раз."
+    en: "Could not confirm that your choice was saved. Check the buttons below and try again."
+
   schedule_label:
     ru: "Расписание"
     en: "Schedule"
