@@ -113,11 +113,21 @@ async def test_the_choice_is_not_in_the_debug_line_of_the_call(caplog):
 
 
 def test_only_kinds_whose_switch_works_get_a_button_and_it_opens_the_card():
-    keyboard = screen.list_keyboard("ru", screen.switchable(CATALOG)).inline_keyboard
+    keyboard = screen.list_keyboard("ru", screen.switchable(CATALOG, USER)).inline_keyboard
     assert [[(b.text, b.callback_data) for b in row] for row in keyboard[:-1]] == [
         [("✅ Сводки", "upd_ncard:digest"), ("🔕 Ритм практики", "upd_ncard:practice_rhythm")],
     ]
     assert keyboard[-1][0].callback_data == "settings_back_to_menu"
+
+
+@pytest.mark.parametrize(("owner", "shown"), [(str(USER), True), ("1", False), ("", False)])
+async def test_mentions_are_offered_only_to_the_person_who_receives_them(monkeypatch, owner, shown):
+    monkeypatch.setenv("CHANNEL_MENTIONS_OWNER_CHAT_ID", owner)
+    catalog = (gw.NOTIFICATIONS_OK, [*CATALOG, _kind("channel_mention")])
+    text, _, _ = await _press(screen.OPEN_CALLBACK, catalog=catalog)
+    assert ("D-channel_mention" in text) is shown and "D-digest" in text
+    card, _, _ = await _press("upd_ncard:channel_mention", catalog=catalog)
+    assert card.startswith("🔔 <b>Упоминания</b>") is shown
 
 
 @pytest.mark.parametrize(

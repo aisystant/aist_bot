@@ -14,6 +14,8 @@ from html import escape
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from clients.gateway_mcp import NOTIFICATIONS_NO_ACCESS, NOTIFICATIONS_OK
+from core.channel_mention_delivery import KIND as MENTION_KIND
+from core.channel_mention_delivery import owner_chat_id
 from core.nc_preferences import PILOT_KINDS
 from i18n import get_i18n, t
 
@@ -26,10 +28,14 @@ PAIRED_NAME_MAX = 14
 QUOTE_MAX = 3000
 
 
-def switchable(catalog: list) -> list:
-    """The kinds whose switch works now. A kind the center does not route yet only saves the
-    choice for later, so a button for it would promise what does not happen."""
-    return [kind for kind in catalog if kind["status"] == "controllable"]
+def switchable(catalog: list, chat_id: int) -> list:
+    """The kinds whose switch works now for this person. A kind the center does not route yet only
+    saves the choice for later, and the bot sends mentions to one person only (WP-568 F30), so a
+    button for either would promise what does not happen."""
+    return [
+        kind for kind in catalog
+        if kind["status"] == "controllable" and (kind["kind"] != MENTION_KIND or chat_id == owner_chat_id())
+    ]
 
 
 def _name(kind: dict, lang: str) -> str:

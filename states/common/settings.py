@@ -606,7 +606,7 @@ class SettingsState(BaseState):
         lang = self._get_lang(user)
         chat_id = self._get_chat_id(user)
         outcome, catalog = await gateway_mcp.notification_catalog(chat_id)
-        kinds = notif_screen.switchable(catalog)
+        kinds = notif_screen.switchable(catalog, chat_id)
         nudges_off = (await get_intern(chat_id) or {}).get('notify_nudges') is False
         # A button of an old message may name a kind that has no working switch any more.
         kind = next((item for item in kinds if item['kind'] == picked), None)
