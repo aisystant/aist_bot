@@ -194,6 +194,13 @@ def test_the_old_general_switch_is_named_only_on_cards_it_silences():
     assert warning not in screen.card_text("ru", _kind("digest"), nudges_off=True)
 
 
+@pytest.mark.parametrize("lang", ["ru", "en", "es", "fr", "zh"])
+def test_the_getting_started_card_says_only_the_offer_is_silenced(lang):
+    text = screen.card_text(lang, _kind("onboarding_lifecycle"), nudges_off=True)
+    assert t("settings.notifications_nudges_off_offer", lang) in text and "nudges_off" not in text
+    assert t("settings.notifications_nudges_off", lang) not in text
+
+
 def test_a_catalog_too_long_for_one_message_drops_the_quote_and_keeps_the_buttons():
     kinds = [{**_kind(f"k{i}"), "description": "d" * 300, "cadence": "c" * 200} for i in range(31)]
     text = screen.list_text("ru", gw.NOTIFICATIONS_OK, kinds, nudges_off=True, notice="n")

@@ -1239,6 +1239,10 @@ settings:
     ru: "Подбадривание сейчас выключено целиком, поэтому подсказки об учёбе не приходят. Включить: Настройки → Подключения → Подбадривание."
     en: "Nudges are switched off as a whole, so study hints do not arrive. Turn them on in Settings → Connections → Nudges."
 
+  notifications_nudges_off_offer:
+    ru: "Подбадривание сейчас выключено целиком, поэтому предложение освоиться не приходит. Включить: Настройки → Подключения → Подбадривание."
+    en: "Nudges are switched off as a whole, so the offer to look around does not arrive. Turn them on in Settings → Connections → Nudges."
+
   notifications_no_access:
     ru: "Чтобы управлять уведомлениями, войди в аккаунт МИМ."
     en: "Sign in with your MIM account to manage notifications."
@@ -6947,4 +6951,8 @@ notification_center:
     recognition_progress:
       ru: "Признание прогресса"
       en: "Progress recognition"
+      description: "Название вида уведомлений, как в каталоге Центра уведомлений"
+    onboarding_lifecycle:
+      ru: "Начало работы"
+      en: "First steps"
       description: "Название вида уведомлений, как в каталоге Центра уведомлений"

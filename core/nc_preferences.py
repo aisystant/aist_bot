@@ -40,7 +40,9 @@ from db.connection import get_pool
 logger = logging.getLogger(__name__)
 
 # Kinds of the pilot slice: all are class capped and produced by the nudge registry.
-PILOT_KINDS = frozenset({"engagement_reactivation", "practice_rhythm", "recognition_progress"})
+PILOT_KINDS = frozenset({
+    "engagement_reactivation", "practice_rhythm", "recognition_progress", "onboarding_lifecycle",
+})
 
 MUTE_CALLBACK_PREFIX = "ncm:"
 
@@ -70,6 +72,10 @@ class KindCenterRejected(KindCenterError):
     Other refusals (401 signature, 403 kind not granted, 404 route not deployed) are
     configuration or rollout faults that get fixed: they stay retryable.
     """
+
+
+class KindNotGranted(KindCenterError):
+    """The center is up but this bot's key may not ask about this kind (403)."""
 
 
 def mute_callback(kind: str) -> str:
@@ -120,6 +126,8 @@ class KindCenter:
         if status in (401, 403, 404):
             logger.error("[NCKind] center refused %s with %s: check key, granted kinds and rollout order",
                          path, status)
+        if status == 403:
+            raise KindNotGranted("kind state Center does not grant this kind to the bot")
         if status != 200 or not isinstance(result, dict):
             raise KindCenterError(f"kind state Center answered {status}")
         return result
@@ -297,7 +305,8 @@ async def decide(chat_id: int, kind: Optional[str], center: Optional[KindCenter]
     try:
         state = await center.state(account_id, kind)
     except KindCenterError as exc:
-        _pause_center()
+        if not isinstance(exc, KindNotGranted):  # a refusal of one kind says nothing about the others
+            _pause_center()
         logger.info("[NCKind] center unavailable, using the mirror kind=%s: %s", kind, exc)
         return _from_mirror(mirror)
 
