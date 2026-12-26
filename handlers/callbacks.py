@@ -16,6 +16,7 @@ from aiogram.fsm.context import FSMContext
 from db.queries import get_intern
 from core.nc_answer import ANSWER_CALLBACK_PREFIX
 from core.nc_preferences import MUTE_CALLBACK_PREFIX
+from core.tracing import callback_label
 from engines.shared.mentor_trace import strip_service_lines
 from i18n import t
 from states.feed.pause import PAUSE_CALLBACK, RESUME_CALLBACK
@@ -493,7 +494,7 @@ async def cb_settings_actions(callback: CallbackQuery, state: FSMContext, intern
     from handlers import get_dispatcher
     dispatcher = get_dispatcher()
 
-    logger.info(f"[CB] Profile/Settings callback '{callback.data}' for chat_id={callback.message.chat.id}")
+    logger.info(f"[CB] Profile/Settings callback '{callback_label(callback.data)}' for chat_id={callback.message.chat.id}")
     try:
         await dispatcher.route_callback(intern, callback)
     except Exception as e:

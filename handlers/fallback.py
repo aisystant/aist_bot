@@ -46,7 +46,7 @@ async def on_unknown_callback(callback: CallbackQuery, state: FSMContext):
     current_state = await state.get_state()
     if current_state is not None:
         logger.warning(
-            f"[Fallback] Callback '{callback.data}' from user {callback.from_user.id} "
+            f"[Fallback] Callback '{callback_label(callback.data)}' from user {callback.from_user.id} "
             f"reached fallback despite active FSM state '{current_state}'. "
             f"Likely transient DB error during state filter check. NOT clearing state."
         )
