@@ -321,6 +321,9 @@ class SettingsState(BaseState):
         if data == notif_screen.OPEN_CALLBACK:
             return await self._show_notifications(user, callback)
 
+        if data.startswith(notif_screen.CARD_PREFIX):
+            return await self._show_notifications(user, callback, picked=data.removeprefix(notif_screen.CARD_PREFIX))
+
         if data.startswith(notif_screen.SWITCH_PREFIX):
             return await self._switch_notification(user, callback, data)
 
@@ -594,8 +597,10 @@ class SettingsState(BaseState):
             await self._save_input_state(user, None, rejected_field=None)
         return None
 
-    async def _show_notifications(self, user, callback: CallbackQuery, notice: str = "") -> Optional[str]:
-        """What the platform sends the person, with a switch for each kind (WP-568 F19)."""
+    async def _show_notifications(
+        self, user, callback: CallbackQuery, picked: str = "", notice: str = "",
+    ) -> Optional[str]:
+        """What the platform sends the person: the card of the picked kind, else the list (WP-568 F19)."""
         from clients.gateway_mcp import gateway_mcp
 
         lang = self._get_lang(user)
@@ -603,12 +608,16 @@ class SettingsState(BaseState):
         outcome, catalog = await gateway_mcp.notification_catalog(chat_id)
         kinds = notif_screen.switchable(catalog)
         nudges_off = (await get_intern(chat_id) or {}).get('notify_nudges') is False
+        # A button of an old message may name a kind that has no working switch any more.
+        kind = next((item for item in kinds if item['kind'] == picked), None)
+        if kind:
+            text = notif_screen.card_text(lang, kind, nudges_off, notice)
+            keyboard = notif_screen.card_keyboard(lang, kind)
+        else:
+            text = notif_screen.list_text(lang, outcome, kinds, nudges_off, notice)
+            keyboard = notif_screen.list_keyboard(lang, kinds)
         try:
-            await callback.message.edit_text(
-                notif_screen.screen_text(lang, outcome, kinds, nudges_off, notice),
-                reply_markup=notif_screen.switches_keyboard(lang, kinds),
-                parse_mode="HTML",
-            )
+            await callback.message.edit_text(text, reply_markup=keyboard, parse_mode="HTML")
         except TelegramBadRequest as error:
             if "message is not modified" not in str(error).lower():
                 raise
@@ -623,7 +632,8 @@ class SettingsState(BaseState):
         kind, enabled = notif_screen.picked_switch(data)
         outcome = await gateway_mcp.set_notification_enabled(chat_id, kind, enabled)
         await log_event(chat_id, 'settings_changed', {'field': 'notification_kind', 'outcome': outcome})
-        return await self._show_notifications(user, callback, notif_screen.failure_notice(self._get_lang(user), outcome))
+        notice = notif_screen.failure_notice(self._get_lang(user), outcome)
+        return await self._show_notifications(user, callback, picked=kind, notice=notice)
 
     async def _show_language_options(self, user, callback: CallbackQuery) -> Optional[str]:
         """Показываем варианты языка."""
