@@ -1232,8 +1232,8 @@ settings:
     en: "Notifications"
 
   notifications_intro:
-    ru: "Нажми, чтобы включить или выключить. Выключение отменит и те сообщения, что уже ждут отправки. Об оплате и конце подписки пишем всегда."
-    en: "Tap to turn on or off. Turning off also cancels messages already waiting to be sent. We always write about payments and the end of your subscription."
+    ru: "Нажми на вид, чтобы узнать, зачем он нужен и как часто приходит, и включить или выключить его. Об оплате и конце подписки пишем всегда."
+    en: "Tap a kind to see what it is for and how often it comes, and to turn it on or off. We always write about payments and the end of your subscription."
 
   notifications_nudges_off:
     ru: "Подбадривание сейчас выключено целиком, поэтому подсказки об учёбе не приходят. Включить: Настройки → Подключения → Подбадривание."
@@ -1252,8 +1252,40 @@ settings:
     en: "Could not confirm that your choice was saved. Check the buttons below and try again."
 
   notifications_about:
-    ru: "Что присылает каждый вид:"
-    en: "What each kind sends:"
+    ru: "Раскрой, чтобы узнать подробнее:"
+    en: "Expand to learn more:"
+
+  notifications_purpose:
+    ru: "Зачем"
+    en: "Why"
+
+  notifications_content:
+    ru: "Что приходит"
+    en: "What you get"
+
+  notifications_cadence:
+    ru: "Как часто"
+    en: "How often"
+
+  notifications_state_on:
+    ru: "✅ Сейчас включено."
+    en: "✅ Now on."
+
+  notifications_state_off:
+    ru: "🔕 Сейчас выключено."
+    en: "🔕 Now off."
+
+  notifications_off_effect:
+    ru: "Выключение отменит и те сообщения, что уже ждут отправки."
+    en: "Turning it off also cancels messages already waiting to be sent."
+
+  notifications_turn_on:
+    ru: "✅ Включить"
+    en: "✅ Turn on"
+
+  notifications_turn_off:
+    ru: "🔕 Выключить"
+    en: "🔕 Turn off"
 
   notification_name_digest:
     ru: "Сводки"
