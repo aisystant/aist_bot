@@ -8,14 +8,14 @@
   Х3.2 узкое место      — готово: Диагност возвращает bottleneck_slot.
   Х3.3 выбор курса      — Онбордер транслирует recommended_stream в оффер курса.
 
-`recommended_stream` уже в проде (db/queries/cp_assessment.py:compute_cp_stage):
+`recommended_stream` уже в проде (learning-context-service, computeCpStage):
   "РР"  — для ступени 5 (Проактивный → программа «Рабочее развитие», WP-371);
   "S1".."S4" — поток развития по ступени.
 
 Архитектура (консенсус peer-сессии 2026-06-11-13-wp406-f5-x3-impl):
   - Fast path: get_latest_cp_assessment → рекомендованный поток → _show_x3_offer.
   - Bridge path: нет cp-среза → сохранить return_to с TTL → предложить /diagnose.
-    После завершения Диагноста _finish_diagnose вызывает check_x3_return_to_bridge,
+    После завершения Диагноста _continue_scenarios вызывает check_x3_return_to_bridge,
     который находит return_to и вызывает _show_x3_offer.
   - mark_x3_done ставится только при явном подтверждении (✅ от пользователя).
   - _show_x3_offer и check_x3_return_to_bridge живут здесь, чтобы handlers/diagnose.py
@@ -49,7 +49,7 @@ QUALIFICATION_STREAM = "QUAL"   # programme by qualification (qualification_prog
 MENTOR_STREAM = "MENTOR"        # qualification has no known programme — a mentor picks the path
 
 QUALIFIED, LEARNER, UNKNOWN = "qualified", "learner", "unknown"
-# Same ceiling as the qualification read of /diagnose (handlers/diagnose.py).
+# Ceiling for the optional qualification read.
 QUALIFICATION_READ_SECONDS = 8
 # Gateway codes meaning the twin login is gone, not a passing failure (clients/gateway_mcp.py).
 _NO_LOGIN_ERRORS = frozenset({"not_authorized", "token_expired"})
@@ -164,7 +164,7 @@ async def run_x3(intern: dict, message) -> None:
 
     Fast path: cp_assessment уже есть → сразу предложить курс (_show_x3_offer).
     Bridge path: нет среза → сохранить return_to с TTL → предложить /diagnose.
-      Когда Диагност завершит (_finish_diagnose), check_x3_return_to_bridge найдёт
+      Когда Диагност завершит (_continue_scenarios), check_x3_return_to_bridge найдёт
       return_to и вызовет _show_x3_offer с from_bridge=True.
     """
     from helpers.dual_write import resolve_ory_id_from_chat
@@ -261,7 +261,7 @@ async def _show_x3_offer(
 async def check_x3_return_to_bridge(bot, chat_id: int, profile: dict) -> None:
     """Проверить мост return_to после завершения Диагноста.
 
-    Вызывается из handlers/diagnose.py._finish_diagnose (нет циклического импорта).
+    Вызывается из handlers/diagnose.py._continue_scenarios (нет циклического импорта).
     Если return_to == "x3_offer" и TTL не истёк → показать оффер курса и сбросить мост.
     """
     from core.onboarder import storage

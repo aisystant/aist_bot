@@ -3,8 +3,8 @@ CP-assessment queries — WP-318 Ф6.
 
 # see DP.SC.132, DP.ROLE.042, PD.FORM.089 §6.1 v5.0 (WP-370: MANDATORY_SLOTS=5, cp.iwe→informational, bottleneck=None при stage≥4)
 
-Читает learning.cp_assessments через learning-pool. Запись самооценки идёт через инструмент службы учебного контекста
-(WP-578 Ф21), прямой записи в таблицу из бота нет.
+Читает learning.cp_assessments через learning-pool. Опрос, расчёт ступени и запись ведёт служба учебного контекста
+(WP-602, handlers/diagnose.py), в боте их нет.
 Privacy: только UUID + числа + коды слотов, без raw-текста.
 """
 from __future__ import annotations
@@ -19,12 +19,8 @@ from db.connection import get_learning_pool
 MANDATORY_SLOTS = ["cp.rhy", "cp.wld", "cp.skl", "cp.int", "cp.agt"]  # WP-370: align with PD.FORM.089 v5.0 (17 мая 2026) — cp.iwe → informational
 CP_TTL_DAYS = 180
 
-# Attitude question («Человеку нравится то, чем он занимается»), asked to those who reach stage 3.
-# It never changes the stage (WP-602 И-45). Since decision LR.DEC.2026-12-23-01 (Programs #97) it is a
-# required item of stage 5 (LR.L5.REQ.07), so it gates the stage-5 sign; on stages 3-4 it is a
-# recommendation, on stages 1-2 it is not asked (LR.DEC.2026-12-23-02, WP-602 И-65, И-66).
+# Attitude answer: never changes the stage, gates the stage-5 sign (LR.DEC.2026-12-23-01, WP-602 I-65).
 ATTITUDE_SLOT = "cp.att"
-ATTITUDE_MIN_STAGE = 3
 STAGE5_ATTITUDE_MIN = 4
 
 # Stage names by language: single source for /progress, /diagnose and the progress widget.
@@ -36,9 +32,8 @@ STAGE_NAMES = {
     "zh": {1: "随机", 2: "实践", 3: "系统", 4: "自律", 5: "主动"},
 }
 
-# Человекочитаемые имена слотов (bottleneck_slot). Единственный источник перевода
-# cp.* → текст для пилота — используется handlers/diagnose.py и core/onboarder/x3.py,
-# не дублировать словарь в UI-коде.
+# Readable names of the slots (bottleneck_slot): the only cp.* → text map for people, used by
+# core/onboarder/x3.py; do not copy it into UI code.
 SLOT_NAMES_RU = {
     "cp.rhy": "регулярность и ритм занятий",
     "cp.wld": "мировоззрение и системный взгляд",
@@ -108,20 +103,13 @@ def admission_note(stage) -> str:
 
 
 def learner_role_has_no_gaps(stage, cp_scores) -> bool:
-    """True when the learner-role diagnostic leaves nothing to add: stage 5, or the stage-5 sign (all fives and cp.att >= 4)."""
+    """True when a stored self-assessment leaves nothing to add: stage 5, or all fives with cp.att >= 4 (LR.L5.REQ.07)."""
     if isinstance(stage, int) and stage >= 5:
         return True
-    return bool(cp_scores) and compute_cp_stage(cp_scores)["stage5_candidate"]
-
-
-def stage5_signs(stage, cp_scores) -> bool:
-    """The stage-5 sign (all fives and cp.att >= 4) in a stored self-assessment whose stage was capped below 5."""
-    return isinstance(stage, int) and stage < 5 and bool(cp_scores) \
-        and compute_cp_stage(cp_scores)["stage5_candidate"]
-
-# Highest stage a self-assessment alone may confirm (PD.FORM.089 §5.1 п.5, §6.1:
-# skip_to_stage = min(cp_floor, 4)); stage 5 needs the full gate §5.2 (WP-385 Ф18.9).
-SELF_ASSESSMENT_STAGE_CAP = 4
+    if not cp_scores:
+        return False
+    has_all_fives = all(int(cp_scores.get(slot) or 0) >= 5 for slot in MANDATORY_SLOTS)
+    return has_all_fives and int(cp_scores.get(ATTITUDE_SLOT) or 0) >= STAGE5_ATTITUDE_MIN
 
 
 def program_stage_for(stage: int) -> str:
@@ -136,31 +124,6 @@ def program_stage_for_stored_stream(recommended_stream: str) -> str | None:
     if recommended_stream.startswith("S") and recommended_stream[1:].isdigit():
         return program_stage_for(int(recommended_stream[1:]))
     return None
-
-
-def compute_cp_stage(cp_scores: dict) -> dict:
-    """Stage from a self-assessment: minimum of the five mandatory slices, at most 4.
-
-    PD.FORM.089 §6.1 (решение пилота 20.10.2026: cp.agt входит в минимум на всех ступенях).
-    All fives with cp.att >= 4 give stage 4 with stage5_candidate=True; without the attitude
-    answer the sign is not set (LR.L5.REQ.07, WP-602 И-65). The transition 4→5 is assigned only
-    by a mentor after the full gate (§5.2), not by the answers alone (WP-385 Ф18.9).
-    bottleneck_slot = 'none' from stage 4 (NOT NULL column; no bottleneck on stages 4-5).
-    recommended_stream keeps the stored code S1..S4 (= stage; the learning table may carry
-    CHECK recommended_stream IN ('S1'..'S4'), activity-hub migration 013). It is a storage
-    code, not a programme stage: screens show program_stage_for(stage) (WP-385 Ф18.2).
-    """
-    vals = {s: int(cp_scores.get(s, 1)) for s in MANDATORY_SLOTS}
-    floor = min(vals.values())
-    stage = min(floor, SELF_ASSESSMENT_STAGE_CAP)
-    bottleneck = 'none' if stage >= 4 else min(vals, key=vals.get)
-    return {
-        "stage": stage,
-        "bottleneck_slot": bottleneck,
-        "recommended_stream": f"S{stage}",
-        "skip_to_stage": stage,
-        "stage5_candidate": floor >= 5 and int(cp_scores.get(ATTITUDE_SLOT) or 0) >= STAGE5_ATTITUDE_MIN,
-    }
 
 
 async def get_latest_cp_assessment(account_id: str, only_valid: bool = True) -> Optional[dict]:

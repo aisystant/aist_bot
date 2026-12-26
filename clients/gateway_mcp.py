@@ -96,6 +96,7 @@ NOTIFICATIONS_UNAVAILABLE = "unavailable"
 # Arguments of these tools carry the note text, its path or a personal setting.
 _REDACTED_ARGUMENT_TOOLS = frozenset({
     "set_person_time_zone", "personal_write", "personal_note_inbox", "capture_trace",
+    "learning_ctx_diagnostic_step",
     "notifications_catalog_update",
 })
 
@@ -249,7 +250,7 @@ class GatewayMCPClient:
     DEFAULT_TIMEOUT = GATEWAY_MCP_TIMEOUT
     RETRY_TIMEOUT = GATEWAY_MCP_TIMEOUT
     MAX_RETRIES = 1
-    RECORD_CP_TIMEOUT = 15  # секунд; запись самооценки, см. record_cp_assessment
+    DIAGNOSTIC_STEP_TIMEOUT = 15  # seconds; the first call can wake a sleeping database
     TRAINER_TIMEOUT = 15  # seconds; the trainer's first call can wake a sleeping database (WP-629)
 
     FAILURE_THRESHOLD = 2
@@ -787,7 +788,7 @@ class GatewayMCPClient:
         except ImportError:
             pass
 
-        # Arguments of personal settings and notes are not written even at DEBUG.
+        # Arguments of personal settings, notes and survey answers are not written even at DEBUG.
         shown = "<redacted>" if tool_name in _REDACTED_ARGUMENT_TOOLS else arguments
         logger.debug(f"Gateway: {tool_name}({shown}), user={telegram_user_id}")
 
@@ -1375,46 +1376,18 @@ class GatewayMCPClient:
             await self._refresh_single_token(telegram_user_id)
         return (self._tokens.get(telegram_user_id) or {}).get("ory_id")
 
-    async def record_cp_assessment(
-        self,
-        telegram_user_id: int,
-        *,
-        event_id: str,
-        profile: dict,
-        cp_scores: dict,
-        questions_count: int,
-        occurred_at: str,
-        rcs_version: str,
-        source: str = "dialogue",
-        written_by: str = "tg",
-    ) -> Optional[dict]:
-        """Записать самооценку (РП-578 Ф21.4) через инструмент сервиса учебного контекста.
+    async def diagnostic_step(self, telegram_user_id: int, *, question: Optional[str] = None,
+                              answer: Optional[int] = None) -> Optional[dict]:
+        """One step of the diagnostic survey led by the platform (WP-602): {kind, show, question?, options?, outcome?}.
 
-        Идемпотентно по event_id: повтор тем же ключом не создаёт вторую запись.
-
-        Returns:
-            dict {status, event_id, duplicate, event_recorded} или None при ошибке
-            (причина — last_call_error; исход при timeout/http_error неизвестен).
+        Without an answer returns the current screen; a repeated answer is safe. None when the call
+        failed (reason — last_call_error, "rpc_error" when the platform refused the answer).
         """
-        args = {
-            "event_id": event_id,
-            "stage": profile["stage"],
-            "cp_scores": cp_scores,
-            "bottleneck_slot": profile["bottleneck_slot"],
-            "recommended_stream": profile["recommended_stream"],
-            "skip_to_stage": profile["skip_to_stage"],
-            "questions_count": questions_count,
-            "rcs_version": rcs_version,
-            "source": source,
-            "written_by": written_by,
-            "occurred_at": occurred_at,
-        }
-        # Запись идёт в базу через сервис: 3 с по умолчанию не хватило после обновления токена
-        # (пилот 29.10, РП-578 Ф21.4). Повтор безопасен - ключ event_id идемпотентен.
-        result = await self._call(
-            "learning_ctx_record_cp_assessment", args,
-            telegram_user_id=telegram_user_id, timeout=self.RECORD_CP_TIMEOUT,
-        )
+        args: dict = {"channel": "telegram"}
+        if question is not None:
+            args.update(question=question, answer=answer)
+        result = await self._call("learning_ctx_diagnostic_step", args,
+                                  telegram_user_id=telegram_user_id, timeout=self.DIAGNOSTIC_STEP_TIMEOUT)
         return self._parse_text_content(result)
 
     # --- Concept trainer (WP-629): thin calls of the platform's learning_ctx_trainer_* tools ---
@@ -1453,17 +1426,6 @@ class GatewayMCPClient:
         """
         result = await self._call("learning_ctx_get_my_stage", {}, telegram_user_id=telegram_user_id,
                                   timeout=5, best_effort=True)
-        return self._parse_text_content(result)
-
-    async def get_level_card(self, telegram_user_id: int, stage: int) -> Optional[dict]:
-        """Level card of the personal development program (WP-602 Ф17, learning-context-service).
-
-        Returns {source, card, next} — program content, nothing about the person — or None when
-        the call failed or the person has no gateway token. Best effort, like get_my_stage:
-        the diagnosis result is shown without the card rather than delayed.
-        """
-        result = await self._call("learning_ctx_get_level_card", {"stage": stage},
-                                  telegram_user_id=telegram_user_id, timeout=5, best_effort=True)
         return self._parse_text_content(result)
 
     async def request_equipment_upgrade(
