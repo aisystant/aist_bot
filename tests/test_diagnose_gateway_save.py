@@ -161,7 +161,7 @@ class TestFinishDiagnose:
         assert call.kwargs["profile"]["stage"] == 3
         assert call.kwargs["cp_scores"]["cp.skl"] == 3  # own answer (WP-385 Ф18.7)
         assert call.kwargs["questions_count"] == 6
-        assert call.kwargs["rcs_version"] == "v6.2"
+        assert call.kwargs["rcs_version"] == "v6.3"
         assert state.data == {}  # очищено после полного успеха
         sync.assert_awaited_once_with(ACCOUNT, 3)
         bridge.assert_awaited_once()
@@ -190,7 +190,7 @@ class TestFinishDiagnose:
         target.answer = AsyncMock()
         with patch.object(diagnose, "_prefetch_qualification"):
             await diagnose._start_phase1(target, state, ACCOUNT)
-        assert state.data["rubric_version"] == "v6.2"
+        assert state.data["rubric_version"] == "v6.3"
 
     async def test_platform_stage_above_self_assessment_is_counted_with_its_card(self):
         # WP-602 Ф18: after the save the platform counts the higher of two paths; the screen says so.
@@ -510,7 +510,7 @@ class TestRecordTimeout:
         result = await client.record_cp_assessment(
             CHAT_ID, event_id="tg-diagnose:a", profile=profile, cp_scores={"cp.rhy": 3},
             questions_count=5, occurred_at="2026-10-29T10:00:00+00:00",
-            rcs_version="v6.2",
+            rcs_version="v6.3",
         )
         assert result == {"event_recorded": True}
         call = client._call.await_args
