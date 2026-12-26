@@ -190,11 +190,10 @@ def test_template_has_no_heavy_styles():
     assert not re.search(r"opacity|filter|blur|box-shadow:(?!inset 0 0 0 )", html)
 
 
-def test_stage_names_shared_with_diagnose_and_profile_screen():
-    from handlers.diagnose import STAGE_NAMES as diagnose_names
+def test_stage_names_shared_with_profile_screen():
     from states.utilities.progress import ProgressState
 
-    assert diagnose_names is STAGE_NAMES["ru"] is ProgressState._CP_STAGE_LABELS
+    assert STAGE_NAMES["ru"] is ProgressState._CP_STAGE_LABELS
     assert all(names.keys() == {1, 2, 3, 4, 5} for names in STAGE_NAMES.values())
 
 

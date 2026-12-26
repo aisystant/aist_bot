@@ -262,6 +262,12 @@ def _new_participant() -> list[Any]:
 
 
 def _participant_without_assessment() -> list[Any]:
+    first_question = {
+        "kind": "question",
+        "show": "synthetic question",
+        "question": "q1",
+        "options": [{"value": n, "label": f"option {n}"} for n in range(1, 6)],
+    }
     return [
         patch(
             "helpers.dual_write.resolve_ory_id_from_chat",
@@ -272,6 +278,21 @@ def _participant_without_assessment() -> list[Any]:
             "db.queries.get_intern",
             new_callable=AsyncMock,
             return_value=make_intern(onboarding_completed=True),
+        ),
+        patch(
+            "handlers.diagnose.gateway_mcp.token_ory_id",
+            new_callable=AsyncMock,
+            return_value=None,
+        ),
+        patch(
+            "handlers.diagnose._login_url",
+            new_callable=AsyncMock,
+            return_value=None,
+        ),
+        patch(
+            "handlers.diagnose.anonymous_step",
+            new_callable=AsyncMock,
+            return_value=first_question,
         ),
     ]
 
