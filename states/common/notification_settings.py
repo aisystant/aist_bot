@@ -4,6 +4,9 @@ The switches live in the Notification Center. The bot only shows the person's ow
 passes a press on, through the gateway and as the person: it keeps no copy of a switch here.
 Descriptions and full titles come from the center, so a new kind appears without a bot release;
 the bot only adds short button names, so that two buttons fit in a row on a phone.
+
+Two views: the list of kinds, and the card of one kind (what for, what arrives, how often) with
+its switch, so that a person decides after reading, not before.
 """
 
 from html import escape
@@ -11,12 +14,16 @@ from html import escape
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from clients.gateway_mcp import NOTIFICATIONS_NO_ACCESS, NOTIFICATIONS_OK
+from core.nc_preferences import PILOT_KINDS
 from i18n import get_i18n, t
 
 OPEN_CALLBACK = "upd_notifications"
+CARD_PREFIX = "upd_ncard:"
 SWITCH_PREFIX = "upd_nc:"
 # A longer name is cut in half-width on a phone, so it gets a row of its own.
 PAIRED_NAME_MAX = 14
+# Telegram refuses a message over 4096 characters; the rest of the screen needs far less than 1000.
+QUOTE_MAX = 3000
 
 
 def switchable(catalog: list) -> list:
@@ -42,18 +49,29 @@ def _rows(kinds: list, lang: str) -> list:
     return rows
 
 
-def switches_keyboard(lang: str, kinds: list) -> InlineKeyboardMarkup:
-    # The button carries the state to set, not "flip": a repeated press or a button of an old
-    # message does what its label showed.
+def _back(lang: str, callback_data: str) -> list:
+    return [InlineKeyboardButton(text=t('buttons.back', lang), callback_data=callback_data)]
+
+
+def list_keyboard(lang: str, kinds: list) -> InlineKeyboardMarkup:
     rows = [
         [InlineKeyboardButton(
             text=f"{'✅' if kind['enabled'] else '🔕'} {_name(kind, lang)}",
-            callback_data=f"{SWITCH_PREFIX}{0 if kind['enabled'] else 1}:{kind['kind']}",
+            callback_data=f"{CARD_PREFIX}{kind['kind']}",
         ) for kind in row]
         for row in _rows(kinds, lang)
     ]
-    rows.append([InlineKeyboardButton(text=t('buttons.back', lang), callback_data="settings_back_to_menu")])
-    return InlineKeyboardMarkup(inline_keyboard=rows)
+    return InlineKeyboardMarkup(inline_keyboard=[*rows, _back(lang, "settings_back_to_menu")])
+
+
+def card_keyboard(lang: str, kind: dict) -> InlineKeyboardMarkup:
+    # The button carries the state to set, not "flip": a repeated press or a button of an old
+    # message does what its label showed.
+    label, state = ('turn_off', 0) if kind['enabled'] else ('turn_on', 1)
+    switch = InlineKeyboardButton(
+        text=t(f'settings.notifications_{label}', lang), callback_data=f"{SWITCH_PREFIX}{state}:{kind['kind']}",
+    )
+    return InlineKeyboardMarkup(inline_keyboard=[[switch], _back(lang, OPEN_CALLBACK)])
 
 
 def picked_switch(callback_data: str) -> tuple:
@@ -62,8 +80,8 @@ def picked_switch(callback_data: str) -> tuple:
     return kind, state == "1"
 
 
-def screen_text(lang: str, outcome: str, kinds: list, nudges_off: bool, notice: str = "") -> str:
-    """HTML of the screen. The descriptions are in a quote Telegram shows folded."""
+def list_text(lang: str, outcome: str, kinds: list, nudges_off: bool, notice: str = "") -> str:
+    """HTML of the list. The descriptions are in a quote Telegram shows folded."""
     parts = [f"🔔 <b>{t('settings.notifications_label', lang)}</b>"]
     if outcome != NOTIFICATIONS_OK:
         # Without the catalog there are no switches, so a notice about them would make no sense.
@@ -73,10 +91,30 @@ def screen_text(lang: str, outcome: str, kinds: list, nudges_off: bool, notice: 
     parts.append(t('settings.notifications_intro', lang))
     if nudges_off:
         parts.append("ℹ️ " + t('settings.notifications_nudges_off', lang))
-    if kinds:
-        about = [f"<b>{escape(_name(kind, lang))}</b>. {escape(kind['description'])}" for kind in kinds]
-        quote = "\n".join([t('settings.notifications_about', lang), *about])
+    quote = "\n".join([t('settings.notifications_about', lang), *(_summary(kind, lang) for kind in kinds)])
+    if kinds and len(quote) <= QUOTE_MAX:  # a longer list is still readable card by card
         parts.append(f"<blockquote expandable>{quote}</blockquote>")
+    return "\n\n".join(parts)
+
+
+def _summary(kind: dict, lang: str) -> str:
+    about = " ".join(filter(None, [kind['description'], kind.get('cadence')]))
+    return f"<b>{escape(_name(kind, lang))}</b>. {escape(about)}"
+
+
+def card_text(lang: str, kind: dict, nudges_off: bool, notice: str = "") -> str:
+    """HTML of one kind. The center has no purpose or cadence for a kind it has just added."""
+    parts = [f"🔔 <b>{escape(_name(kind, lang))}</b>"]
+    if notice:
+        parts.append(f"⚠️ {notice}")
+    details = (('purpose', kind.get('purpose')), ('content', kind['description']), ('cadence', kind.get('cadence')))
+    parts += [f"<b>{t(f'settings.notifications_{name}', lang)}:</b> {escape(text)}" for name, text in details if text]
+    if kind['enabled']:
+        parts.append(f"{t('settings.notifications_state_on', lang)} {t('settings.notifications_off_effect', lang)}")
+    else:
+        parts.append(t('settings.notifications_state_off', lang))
+    if nudges_off and kind['kind'] in PILOT_KINDS:
+        parts.append("ℹ️ " + t('settings.notifications_nudges_off', lang))
     return "\n\n".join(parts)
 
 

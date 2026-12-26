@@ -112,12 +112,21 @@ async def test_the_choice_is_not_in_the_debug_line_of_the_call(caplog):
 # ---- the screen
 
 
-def test_only_kinds_whose_switch_works_get_a_button_and_it_carries_the_next_state():
-    keyboard = screen.switches_keyboard("ru", screen.switchable(CATALOG)).inline_keyboard
+def test_only_kinds_whose_switch_works_get_a_button_and_it_opens_the_card():
+    keyboard = screen.list_keyboard("ru", screen.switchable(CATALOG)).inline_keyboard
     assert [[(b.text, b.callback_data) for b in row] for row in keyboard[:-1]] == [
-        [("✅ Сводки", "upd_nc:0:digest"), ("🔕 Ритм практики", "upd_nc:1:practice_rhythm")],
+        [("✅ Сводки", "upd_ncard:digest"), ("🔕 Ритм практики", "upd_ncard:practice_rhythm")],
     ]
     assert keyboard[-1][0].callback_data == "settings_back_to_menu"
+
+
+@pytest.mark.parametrize(
+    ("enabled", "button"), [(True, ("🔕 Выключить", "upd_nc:0:digest")), (False, ("✅ Включить", "upd_nc:1:digest"))],
+)
+def test_the_switch_on_a_card_carries_the_next_state(enabled, button):
+    (switch,), (back,) = screen.card_keyboard("ru", _kind("digest", enabled=enabled)).inline_keyboard
+    assert (switch.text, switch.callback_data) == button
+    assert back.callback_data == screen.OPEN_CALLBACK
     assert screen.picked_switch("upd_nc:0:digest") == ("digest", False)
     assert screen.picked_switch("upd_nc:1:practice_rhythm") == ("practice_rhythm", True)
 
@@ -125,7 +134,7 @@ def test_only_kinds_whose_switch_works_get_a_button_and_it_carries_the_next_stat
 def test_a_kind_without_a_short_name_keeps_its_title_and_a_long_one_gets_its_own_row(caplog):
     new = {**_kind("brand_new"), "title": "Совсем новый вид уведомлений"}
     kinds = [_kind("digest"), new, _kind("practice_rhythm"), _kind("channel_mention"), _kind("action_confirmation")]
-    rows = screen.switches_keyboard("ru", kinds).inline_keyboard[:-1]
+    rows = screen.list_keyboard("ru", kinds).inline_keyboard[:-1]
     assert [[b.text for b in row] for row in rows] == [
         ["✅ Сводки"], ["✅ Совсем новый вид уведомлений"], ["✅ Ритм практики", "✅ Упоминания"], ["✅ Подтверждения"],
     ]
@@ -135,9 +144,51 @@ def test_a_kind_without_a_short_name_keeps_its_title_and_a_long_one_gets_its_own
 
 def test_descriptions_are_folded_and_text_of_the_center_cannot_break_the_markup():
     kind = {**_kind("brand_new"), "title": "A<b", "description": "x & <y>"}
-    text = screen.screen_text("ru", gw.NOTIFICATIONS_OK, [kind], nudges_off=False)
+    text = screen.list_text("ru", gw.NOTIFICATIONS_OK, [kind], nudges_off=False)
     assert "<blockquote expandable>" in text and text.endswith("</blockquote>")
     assert "<b>A&lt;b</b>. x &amp; &lt;y&gt;" in text
+    card = screen.card_text("ru", {**kind, "purpose": "p<", "cadence": "c>"}, nudges_off=False)
+    assert "A&lt;b" in card and "x &amp; &lt;y&gt;" in card and "p&lt;" in card and "c&gt;" in card
+
+
+DETAILED = {**_kind("digest"), "purpose": "Видеть неделю.", "cadence": "Раз в неделю."}
+
+
+def test_the_folded_quote_says_how_often_each_kind_comes():
+    text = screen.list_text("ru", gw.NOTIFICATIONS_OK, [DETAILED], nudges_off=False)
+    assert "Раскрой, чтобы узнать подробнее:\n<b>Сводки</b>. D-digest Раз в неделю.</blockquote>" in text
+
+
+def test_a_card_tells_why_what_and_how_often_before_the_switch():
+    assert screen.card_text("ru", DETAILED, nudges_off=False).split("\n\n") == [
+        "🔔 <b>Сводки</b>",
+        "<b>Зачем:</b> Видеть неделю.",
+        "<b>Что приходит:</b> D-digest",
+        "<b>Как часто:</b> Раз в неделю.",
+        "✅ Сейчас включено. Выключение отменит и те сообщения, что уже ждут отправки.",
+    ]
+
+
+def test_a_card_of_a_kind_without_details_shows_only_what_the_center_told():
+    # The center answers null for a kind nobody described yet, and omits the fields before its own release.
+    bare = _kind("digest", enabled=False)
+    for kind in (bare, {**bare, "purpose": None, "cadence": None}):
+        assert screen.card_text("ru", kind, nudges_off=False).split("\n\n") == [
+            "🔔 <b>Сводки</b>", "<b>Что приходит:</b> D-digest", "🔕 Сейчас выключено.",
+        ]
+
+
+def test_the_old_general_switch_is_named_only_on_cards_it_silences():
+    warning = t("settings.notifications_nudges_off", "ru")
+    assert warning in screen.card_text("ru", _kind("practice_rhythm"), nudges_off=True)
+    assert warning not in screen.card_text("ru", _kind("digest"), nudges_off=True)
+
+
+def test_a_catalog_too_long_for_one_message_drops_the_quote_and_keeps_the_buttons():
+    kinds = [{**_kind(f"k{i}"), "description": "d" * 300, "cadence": "c" * 200} for i in range(31)]
+    text = screen.list_text("ru", gw.NOTIFICATIONS_OK, kinds, nudges_off=True, notice="n")
+    assert "blockquote" not in text and len(text) < 4096
+    assert len(screen.list_text("ru", gw.NOTIFICATIONS_OK, kinds[:5], nudges_off=True, notice="n")) < 4096
 
 
 class _Tags(HTMLParser):
@@ -157,16 +208,20 @@ class _Tags(HTMLParser):
 @pytest.mark.parametrize("outcome", [gw.NOTIFICATIONS_OK, gw.NOTIFICATIONS_NO_ACCESS, gw.NOTIFICATIONS_UNAVAILABLE])
 def test_the_markup_is_whole_in_every_language_and_outcome(lang, outcome):
     notice = screen.failure_notice(lang, gw.NOTIFICATIONS_UNAVAILABLE)
-    text = screen.screen_text(lang, outcome, [_kind("digest")], nudges_off=True, notice=notice)
+    text = screen.list_text(lang, outcome, [_kind("digest")], nudges_off=True, notice=notice)
     tags = _Tags()
     tags.feed(text)
     tags.close()
     assert tags.open == []
     assert text.count("<") == text.count(">") == (6 if outcome == gw.NOTIFICATIONS_OK else 2)
+    card = _Tags()
+    card.feed(screen.card_text(lang, DETAILED, nudges_off=True, notice=notice))
+    card.close()
+    assert card.open == []
 
 
 def test_without_kinds_there_is_no_empty_quote():
-    assert "blockquote" not in screen.screen_text("ru", gw.NOTIFICATIONS_OK, [], nudges_off=False)
+    assert "blockquote" not in screen.list_text("ru", gw.NOTIFICATIONS_OK, [], nudges_off=False)
 
 
 SHORT_NAMES = {
@@ -183,7 +238,7 @@ SHORT_NAMES = {
 
 @pytest.mark.parametrize("lang", ["ru", "en", "es", "fr", "zh"])
 def test_the_eight_kinds_of_today_take_four_rows_in_every_language(lang):
-    rows = screen.switches_keyboard(lang, [_kind(name) for name in SHORT_NAMES]).inline_keyboard
+    rows = screen.list_keyboard(lang, [_kind(name) for name in SHORT_NAMES]).inline_keyboard
     assert [len(row) for row in rows] == [2, 2, 2, 2, 1]
     names = [button.text.removeprefix("✅ ") for row in rows[:-1] for button in row]
     assert not any("T-" in name for name in names) and len(set(names)) == len(SHORT_NAMES)
@@ -191,15 +246,18 @@ def test_the_eight_kinds_of_today_take_four_rows_in_every_language(lang):
         assert names == list(SHORT_NAMES.values())
 
 
-def test_button_data_leaves_room_for_a_kind_name_of_55_characters():
+def test_button_data_leaves_room_for_a_kind_name_of_54_characters():
     # The longest name in the center today has 29; Telegram allows 64 bytes in all.
-    row = screen.switches_keyboard("ru", [_kind("k" * 55)]).inline_keyboard[0]
-    assert len(row[0].callback_data.encode()) <= 64
+    longest = _kind("k" * 54)
+    for keyboard in (screen.list_keyboard("ru", [longest]), screen.card_keyboard("ru", longest)):
+        assert len(keyboard.inline_keyboard[0][0].callback_data.encode()) <= 64
 
 
 @pytest.mark.parametrize("lang", ["ru", "en", "es", "fr", "zh"])
 def test_every_language_has_every_text_of_the_screen(lang):
-    for name in ("label", "about", "intro", "nudges_off", "no_access", "unavailable", "not_saved"):
+    names = ("label", "about", "intro", "nudges_off", "no_access", "unavailable", "not_saved", "purpose", "content",
+             "cadence", "state_on", "state_off", "off_effect", "turn_on", "turn_off")
+    for name in names:
         text = t(f"settings.notifications_{name}", lang)
         assert not text.startswith("settings.")
         if lang != "en":
@@ -210,6 +268,7 @@ def test_traces_and_logs_keep_only_the_prefix_of_a_switch():
     from core.tracing import callback_label
 
     assert callback_label("upd_nc:0:digest") == "upd_nc:*"
+    assert callback_label("upd_ncard:digest") == "upd_ncard:*"
 
 
 async def test_the_settings_handler_does_not_log_the_choice(caplog):
@@ -285,11 +344,23 @@ async def test_opening_the_screen_shows_what_the_center_holds_and_changes_nothin
     gateway.set_notification_enabled.assert_not_awaited()
 
 
-async def test_a_press_goes_to_the_center_and_the_screen_is_read_again():
+async def test_picking_a_kind_opens_its_card_and_changes_nothing():
+    text, gateway, _ = await _press("upd_ncard:practice_rhythm")
+    assert text.startswith("🔔 <b>Ритм практики</b>") and "D-practice_rhythm" in text and "D-digest" not in text
+    gateway.set_notification_enabled.assert_not_awaited()
+
+
+@pytest.mark.parametrize("data", ["upd_ncard:gone", "upd_ncard:reminder", "upd_ncard:"])
+async def test_an_old_button_of_a_kind_without_a_working_switch_opens_the_list(data):
+    text, _, _ = await _press(data)
+    assert t("settings.notifications_intro", "ru") in text
+
+
+async def test_a_press_goes_to_the_center_and_the_card_is_read_again():
     text, gateway, log_event = await _press("upd_nc:0:digest")
     gateway.set_notification_enabled.assert_awaited_once_with(USER, "digest", False)
     gateway.notification_catalog.assert_awaited_once_with(USER)
-    assert "⚠️" not in text
+    assert "⚠️" not in text and text.startswith("🔔 <b>Сводки</b>")
     # The log names the setting and its outcome, never the kind or the choice.
     assert log_event.call_args[0][2] == {"field": "notification_kind", "outcome": gw.NOTIFICATIONS_OK}
 
