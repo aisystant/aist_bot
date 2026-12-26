@@ -242,6 +242,7 @@ settings:
   notifications_label: "通知"
   notifications_intro: "点击某一类，查看它的用途和发送频率，并开启或关闭它。付款和订阅到期的消息始终会发送。"
   notifications_nudges_off: "鼓励消息目前已整体关闭，因此不会收到学习提示。可在“设置 → 连接”中开启。"
+  notifications_nudges_off_offer: "鼓励消息目前已整体关闭，因此不会收到熟悉社区的邀请。可在“设置 → 连接”中开启。"
   notifications_no_access: "请登录 MIM 账户以管理通知。"
   notifications_unavailable: "无法连接平台，请稍后再试。"
   notifications_not_saved: "无法确认你的选择是否已保存。请查看下方按钮并重试。"
@@ -1224,3 +1225,4 @@ notification_center:
     engagement_reactivation: "回归工作"
     practice_rhythm: "练习节奏"
     recognition_progress: "进步认可"
+    onboarding_lifecycle: "入门步骤"

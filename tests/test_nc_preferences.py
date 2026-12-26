@@ -205,6 +205,29 @@ async def test_a_hung_center_is_asked_once_per_pause(pool):
     assert hung.state.await_count == 1
 
 
+async def test_a_kind_the_key_does_not_hold_leaves_the_other_kinds_working(pool):
+    assert await ncp.decide(CHAT, "onboarding_lifecycle", center(state=ncp.KindNotGranted("403"))) == "allow"
+    assert await ncp.decide(CHAT, KIND, center(state="suppress")) == "suppress"
+
+
+async def test_a_403_answer_is_told_apart_from_a_center_that_is_down(monkeypatch):
+    class Response:
+        status = 403
+
+        async def json(self, content_type=None):
+            return {"error": "kind_not_allowed"}
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return False
+
+    monkeypatch.setattr(ncp.aiohttp.ClientSession, "post", lambda *_args, **_kwargs: Response())
+    with pytest.raises(ncp.KindNotGranted):
+        await ncp.KindCenter("https://center.test", "nck_" + "a" * 16, b"k" * 32).state(ACCOUNT, KIND)
+
+
 async def test_one_broken_row_does_not_stall_the_sync_batch(pool, monkeypatch):
     for chat in (CHAT, CHAT + 1):
         await ncp.record_press(chat, KIND, datetime.now(timezone.utc), center(disable=DOWN))
@@ -297,10 +320,23 @@ def test_producer_tags_pilot_kinds_and_adds_the_button_only_with_a_label():
     muted, = produce([nudge], CHAT, {"nudge_inactivity": "Hi"}, active_today=False,
                      first_use_connect_full=False, mute_label="Mute")
     assert muted.payload["actions"] == [{"label": "Mute", "action": "ncm:" + KIND}]
+    offer = {"rule_id": "onboarder_gap", "nudge_key": "nudge_onboarder_gap_x2"}
+    onboarding, = produce([offer], CHAT, {"nudge_onboarder_gap_x2": "Hi"}, active_today=False,
+                          first_use_connect_full=False, mute_label="Mute")
+    assert onboarding.payload["nc_kind"] == "onboarding_lifecycle"
+    assert [a["action"] for a in onboarding.payload["actions"]] == ["onboarder_start", "ncm:onboarding_lifecycle"]
     other = {"rule_id": "diagnost_bottleneck", "nudge_key": "nudge_bottleneck_cp_int"}
     out, = produce([other], CHAT, {"nudge_bottleneck_cp_int": "Hi"}, active_today=False,
                    first_use_connect_full=False, mute_label="Mute")
     assert "nc_kind" not in out.payload and "actions" not in out.payload
+
+
+def test_every_pilot_kind_has_its_own_title_in_the_reply_to_a_mute_press():
+    from i18n import t
+
+    for lang in ("ru", "en", "es", "fr", "zh"):
+        titles = {t(f"notification_center.kind_title.{kind}", lang) for kind in ncp.PILOT_KINDS}
+        assert len(titles) == len(ncp.PILOT_KINDS) and not any("kind_title" in title for title in titles)
 
 
 class _FakeConn:
@@ -376,7 +412,8 @@ async def test_dev_check_command_shows_center_answers_and_sends_the_real_button(
 
     monkeypatch.setenv("DEVELOPER_CHAT_ID", str(CHAT))
     monkeypatch.setattr(ncp, "load_center", lambda: object())
-    answers = {"engagement_reactivation": "allow", "practice_rhythm": "suppress", "recognition_progress": "allow"}
+    answers = {"engagement_reactivation": "allow", "practice_rhythm": "suppress", "recognition_progress": "allow",
+               "onboarding_lifecycle": "allow"}
 
     async def decide(_chat, kind, center=None):
         return answers[kind]

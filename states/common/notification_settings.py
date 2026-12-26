@@ -120,7 +120,9 @@ def card_text(lang: str, kind: dict, nudges_off: bool, notice: str = "") -> str:
     else:
         parts.append(t('settings.notifications_state_off', lang))
     if nudges_off and kind['kind'] in PILOT_KINDS:
-        parts.append("ℹ️ " + t('settings.notifications_nudges_off', lang))
+        # This kind also carries a message the center sends itself, which the general switch does not stop.
+        key = 'nudges_off_offer' if kind['kind'] == "onboarding_lifecycle" else 'nudges_off'
+        parts.append("ℹ️ " + t(f'settings.notifications_{key}', lang))
     return "\n\n".join(parts)
 
 

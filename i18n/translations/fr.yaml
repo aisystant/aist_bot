@@ -242,6 +242,7 @@ settings:
   notifications_label: "Notifications"
   notifications_intro: "Appuie sur un type pour voir à quoi il sert et à quelle fréquence il arrive, puis l'activer ou le désactiver. Nous écrivons toujours au sujet des paiements et de la fin de l'abonnement."
   notifications_nudges_off: "Les encouragements sont entièrement désactivés : les conseils d'étude n'arrivent pas. Active-les dans Paramètres → Connexions."
+  notifications_nudges_off_offer: "Les encouragements sont entièrement désactivés : l'invitation à découvrir la communauté n'arrive pas. Active-les dans Paramètres → Connexions."
   notifications_no_access: "Connecte-toi avec ton compte MIM pour gérer les notifications."
   notifications_unavailable: "Impossible de joindre la plateforme. Réessaie un peu plus tard."
   notifications_not_saved: "Impossible de confirmer que ton choix est enregistré. Vérifie les boutons ci-dessous et réessaie."
@@ -1224,3 +1225,4 @@ notification_center:
     engagement_reactivation: "Reprendre le travail"
     practice_rhythm: "Rythme de pratique"
     recognition_progress: "Reconnaissance des progrès"
+    onboarding_lifecycle: "Premiers pas"
