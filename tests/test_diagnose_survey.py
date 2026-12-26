@@ -438,14 +438,13 @@ async def test_short_result_ends_the_survey_and_offers_the_details(world, kind, 
 
 async def test_details_open_without_the_survey_and_can_be_retried(world):
     callback = MagicMock(data="diag:more:details:2:1", message=world.message, answer=AsyncMock())
-    callback.bot.send_message = AsyncMock()
     world.anonymous.return_value = None
     await diagnose.on_more(callback)
     callback.answer.assert_awaited_once_with()
-    callback.bot.send_message.assert_awaited_once_with(CHAT_ID, diagnose.MORE_FAILED)
+    world.message.edit_text.assert_not_awaited()  # the button stays
 
     world.anonymous.return_value = {"kind": "details", "show": "подробно", "next": "для ИИ"}
     await diagnose.on_more(callback)
     world.anonymous.assert_awaited_with({"details:2": 1})
-    callback.bot.send_message.assert_awaited_with(CHAT_ID, "подробно")
+    assert world.texts() == [diagnose.MORE_FAILED, "подробно"]
     world.bridge.assert_not_awaited()

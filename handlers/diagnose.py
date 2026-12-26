@@ -302,16 +302,15 @@ async def on_continue(callback: CallbackQuery, state: FSMContext) -> None:
 async def on_more(callback: CallbackQuery) -> None:
     """The offer under a finished result. It needs neither the survey nor an account, so it keeps working
     after the person has moved on; the button stays in place for another try."""
-    chat_id = callback.message.chat.id
     question, value = callback.data.removeprefix(f"{CB_MORE}:").rsplit(":", 1)
-    with _only_one(chat_id) as is_free:
+    with _only_one(callback.message.chat.id) as is_free:
         if not is_free:
             await callback.answer(IN_PROGRESS)
             return
         await callback.answer()
         step = await anonymous_step({question: int(value)})
         for part in split_message_safe(step["show"]) if step else [MORE_FAILED]:
-            await callback.bot.send_message(chat_id, part)
+            await callback.message.answer(part)
 
 
 @diagnose_router.callback_query(F.data.startswith((f"{CB_PREFIX}:", f"{CB_PREFIX}-")))
