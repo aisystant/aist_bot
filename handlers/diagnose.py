@@ -32,6 +32,9 @@ diagnose_router = Router(name="diagnose")
 CB_PREFIX = "diag"
 CB_ANSWER = f"{CB_PREFIX}:answer"
 CB_CONTINUE = f"{CB_PREFIX}:continue"
+CB_MORE = f"{CB_PREFIX}:more"
+# The survey is over, although the platform may add an offer to read more.
+FINAL_KINDS = ("result", "declined")
 FSM_KEY = "survey"
 FORMER_KEYS = {"scores", "pending_save"}  # answers left in the dialog state by the survey before WP-602
 LABEL_ON_BUTTON = 25
@@ -60,6 +63,7 @@ AFTER_LOGIN = (
 LOGIN_UNAVAILABLE = "Кнопка входа сейчас недоступна, попробуйте позже."
 STEP_FAILED = "Не получилось связаться с платформой. Принятые ответы не потеряны. Нажмите «Продолжить» или попробуйте позже."
 IN_PROGRESS = "Предыдущий шаг ещё обрабатывается."
+MORE_FAILED = "Не получилось открыть подробности. Нажмите кнопку ещё раз чуть позже."
 STALE = "Этот вопрос уже закрыт. Вернуться к диагностике: /diagnose"
 MOVED = "Диагностика обновилась, прежние кнопки больше не работают."
 
@@ -103,9 +107,10 @@ def _keyboard(step: dict) -> InlineKeyboardMarkup | None:
     """One button per option: the number and the beginning of the label."""
     if not step.get("question"):
         return None
+    prefix = CB_MORE if step["kind"] in FINAL_KINDS else CB_ANSWER
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text=f"{option['value']} — {_truncate_label(option['label'])}",
-                              callback_data=f"{CB_ANSWER}:{step['question']}:{option['value']}")]
+                              callback_data=f"{prefix}:{step['question']}:{option['value']}")]
         for option in step.get("options", [])
     ])
 
@@ -205,7 +210,7 @@ async def _take_step(message: Message, state: FSMContext, survey: dict, value: i
     if step is None:
         await _show_failure(message, survey["mode"])
         return
-    next_question = step.get("question")
+    next_question = None if step["kind"] in FINAL_KINDS else step.get("question")
     after = {**survey, "answers": answers, "question": next_question, "sent": False} if next_question else None
     await state.update_data(**{FSM_KEY: after})
     await _show(message, step)
@@ -291,6 +296,21 @@ async def on_continue(callback: CallbackQuery, state: FSMContext) -> None:
             await _take_step(callback.message, state, survey)
         else:
             await _start(callback.message, state)
+
+
+@diagnose_router.callback_query(F.data.startswith(f"{CB_MORE}:"))
+async def on_more(callback: CallbackQuery) -> None:
+    """The offer under a finished result. It needs neither the survey nor an account, so it keeps working
+    after the person has moved on; the button stays in place for another try."""
+    question, value = callback.data.removeprefix(f"{CB_MORE}:").rsplit(":", 1)
+    with _only_one(callback.message.chat.id) as is_free:
+        if not is_free:
+            await callback.answer(IN_PROGRESS)
+            return
+        await callback.answer()
+        step = await anonymous_step({question: int(value)})
+        for part in split_message_safe(step["show"]) if step else [MORE_FAILED]:
+            await callback.message.answer(part)
 
 
 @diagnose_router.callback_query(F.data.startswith((f"{CB_PREFIX}:", f"{CB_PREFIX}-")))

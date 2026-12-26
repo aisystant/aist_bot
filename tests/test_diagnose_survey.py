@@ -419,3 +419,32 @@ def test_external_client_revoke_keeps_its_owner_check():
     from db.queries import external_clients
 
     assert list(inspect.signature(external_clients.revoke_client_token).parameters) == ["token_id", "account_id"]
+
+
+DETAILS = {"question": "details:2", "options": [{"value": 1, "label": "Подробнее о ступени"}]}
+
+
+@pytest.mark.parametrize("mode", [diagnose.ACCOUNT, diagnose.ANONYMOUS])
+@pytest.mark.parametrize("kind", ["result", "declined"])
+async def test_short_result_ends_the_survey_and_offers_the_details(world, kind, mode):
+    state = FakeState(survey(mode, question="q6", answers={"q1": 2}))
+    world.gateway.diagnostic_step.return_value = world.anonymous.return_value = {**final_step(kind), **DETAILS}
+    await world.press(state, "diag:answer:q6:4")
+
+    world.bridge.assert_awaited_once_with(world.message.bot, CHAT_ID, OUTCOME)
+    assert state.data["survey"] is None  # the answers are not kept after the end
+    assert [(b.text, b.callback_data) for b in world.buttons()] == [("1 — Подробнее о ступени", "diag:more:details:2:1")]
+
+
+async def test_details_open_without_the_survey_and_can_be_retried(world):
+    callback = MagicMock(data="diag:more:details:2:1", message=world.message, answer=AsyncMock())
+    world.anonymous.return_value = None
+    await diagnose.on_more(callback)
+    callback.answer.assert_awaited_once_with()
+    world.message.edit_text.assert_not_awaited()  # the button stays
+
+    world.anonymous.return_value = {"kind": "details", "show": "подробно", "next": "для ИИ"}
+    await diagnose.on_more(callback)
+    world.anonymous.assert_awaited_with({"details:2": 1})
+    assert world.texts() == [diagnose.MORE_FAILED, "подробно"]
+    world.bridge.assert_not_awaited()
