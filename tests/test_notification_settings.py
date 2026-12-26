@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import sys
+from html.parser import HTMLParser
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -113,13 +114,81 @@ async def test_the_choice_is_not_in_the_debug_line_of_the_call(caplog):
 
 def test_only_kinds_whose_switch_works_get_a_button_and_it_carries_the_next_state():
     keyboard = screen.switches_keyboard("ru", screen.switchable(CATALOG)).inline_keyboard
-    assert [(row[0].text, row[0].callback_data) for row in keyboard[:-1]] == [
-        ("✅ T-digest", "upd_nc:0:digest"),
-        ("🔕 T-practice_rhythm", "upd_nc:1:practice_rhythm"),
+    assert [[(b.text, b.callback_data) for b in row] for row in keyboard[:-1]] == [
+        [("✅ Сводки", "upd_nc:0:digest"), ("🔕 Ритм практики", "upd_nc:1:practice_rhythm")],
     ]
     assert keyboard[-1][0].callback_data == "settings_back_to_menu"
     assert screen.picked_switch("upd_nc:0:digest") == ("digest", False)
     assert screen.picked_switch("upd_nc:1:practice_rhythm") == ("practice_rhythm", True)
+
+
+def test_a_kind_without_a_short_name_keeps_its_title_and_a_long_one_gets_its_own_row(caplog):
+    new = {**_kind("brand_new"), "title": "Совсем новый вид уведомлений"}
+    kinds = [_kind("digest"), new, _kind("practice_rhythm"), _kind("channel_mention"), _kind("action_confirmation")]
+    rows = screen.switches_keyboard("ru", kinds).inline_keyboard[:-1]
+    assert [[b.text for b in row] for row in rows] == [
+        ["✅ Сводки"], ["✅ Совсем новый вид уведомлений"], ["✅ Ритм практики", "✅ Упоминания"], ["✅ Подтверждения"],
+    ]
+    # A new kind is a normal case, not a missing translation to warn about.
+    assert "brand_new" not in caplog.text
+
+
+def test_descriptions_are_folded_and_text_of_the_center_cannot_break_the_markup():
+    kind = {**_kind("brand_new"), "title": "A<b", "description": "x & <y>"}
+    text = screen.screen_text("ru", gw.NOTIFICATIONS_OK, [kind], nudges_off=False)
+    assert "<blockquote expandable>" in text and text.endswith("</blockquote>")
+    assert "<b>A&lt;b</b>. x &amp; &lt;y&gt;" in text
+
+
+class _Tags(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=False)
+        self.open = []
+
+    def handle_starttag(self, tag, attrs):
+        assert tag in ("b", "blockquote")
+        self.open.append(tag)
+
+    def handle_endtag(self, tag):
+        assert self.open.pop() == tag
+
+
+@pytest.mark.parametrize("lang", ["ru", "en", "es", "fr", "zh"])
+@pytest.mark.parametrize("outcome", [gw.NOTIFICATIONS_OK, gw.NOTIFICATIONS_NO_ACCESS, gw.NOTIFICATIONS_UNAVAILABLE])
+def test_the_markup_is_whole_in_every_language_and_outcome(lang, outcome):
+    notice = screen.failure_notice(lang, gw.NOTIFICATIONS_UNAVAILABLE)
+    text = screen.screen_text(lang, outcome, [_kind("digest")], nudges_off=True, notice=notice)
+    tags = _Tags()
+    tags.feed(text)
+    tags.close()
+    assert tags.open == []
+    assert text.count("<") == text.count(">") == (6 if outcome == gw.NOTIFICATIONS_OK else 2)
+
+
+def test_without_kinds_there_is_no_empty_quote():
+    assert "blockquote" not in screen.screen_text("ru", gw.NOTIFICATIONS_OK, [], nudges_off=False)
+
+
+SHORT_NAMES = {
+    "digest": "Сводки",
+    "engagement_reactivation": "Возвращение",
+    "practice_rhythm": "Ритм практики",
+    "recognition_progress": "Мой прогресс",
+    "onboarding_lifecycle": "Начало работы",
+    "subscription_renewal_reminder": "Продление",
+    "channel_mention": "Упоминания",
+    "action_confirmation": "Подтверждения",
+}
+
+
+@pytest.mark.parametrize("lang", ["ru", "en", "es", "fr", "zh"])
+def test_the_eight_kinds_of_today_take_four_rows_in_every_language(lang):
+    rows = screen.switches_keyboard(lang, [_kind(name) for name in SHORT_NAMES]).inline_keyboard
+    assert [len(row) for row in rows] == [2, 2, 2, 2, 1]
+    names = [button.text.removeprefix("✅ ") for row in rows[:-1] for button in row]
+    assert not any("T-" in name for name in names) and len(set(names)) == len(SHORT_NAMES)
+    if lang == "ru":
+        assert names == list(SHORT_NAMES.values())
 
 
 def test_button_data_leaves_room_for_a_kind_name_of_55_characters():
@@ -130,7 +199,7 @@ def test_button_data_leaves_room_for_a_kind_name_of_55_characters():
 
 @pytest.mark.parametrize("lang", ["ru", "en", "es", "fr", "zh"])
 def test_every_language_has_every_text_of_the_screen(lang):
-    for name in ("label", "intro", "nudges_off", "no_access", "unavailable", "not_saved"):
+    for name in ("label", "about", "intro", "nudges_off", "no_access", "unavailable", "not_saved"):
         text = t(f"settings.notifications_{name}", lang)
         assert not text.startswith("settings.")
         if lang != "en":
@@ -193,6 +262,7 @@ async def _press(data, saved=gw.NOTIFICATIONS_OK, catalog=(gw.NOTIFICATIONS_OK, 
          patch("states.common.settings.get_intern", AsyncMock(return_value={"notify_nudges": nudges})), \
          patch("db.queries.events.log_event", AsyncMock()) as log_event:
         await state.handle_callback(user, callback)
+    assert callback.message.edit_text.call_args.kwargs["parse_mode"] == "HTML"
     return callback.message.edit_text.call_args[0][0], gateway, log_event
 
 
@@ -209,8 +279,8 @@ async def test_the_settings_menu_offers_the_screen():
 
 async def test_opening_the_screen_shows_what_the_center_holds_and_changes_nothing():
     text, gateway, _ = await _press(screen.OPEN_CALLBACK)
-    assert "✅ T-digest\nD-digest" in text and "🔕 T-practice_rhythm" in text
-    assert "T-billing" not in text and "T-reminder" not in text
+    assert "<b>Сводки</b>. D-digest" in text and "D-practice_rhythm" in text
+    assert "D-billing" not in text and "D-reminder" not in text
     assert "Подбадривание" not in text
     gateway.set_notification_enabled.assert_not_awaited()
 
@@ -226,7 +296,7 @@ async def test_a_press_goes_to_the_center_and_the_screen_is_read_again():
 
 async def test_a_press_that_was_not_saved_is_said_above_the_real_state():
     text, _, _ = await _press("upd_nc:0:digest", saved=gw.NOTIFICATIONS_UNAVAILABLE)
-    assert t("settings.notifications_not_saved", "ru") in text and "✅ T-digest" in text
+    assert t("settings.notifications_not_saved", "ru") in text and "D-digest" in text
 
 
 @pytest.mark.parametrize(

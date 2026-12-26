@@ -607,6 +607,7 @@ class SettingsState(BaseState):
             await callback.message.edit_text(
                 notif_screen.screen_text(lang, outcome, kinds, nudges_off, notice),
                 reply_markup=notif_screen.switches_keyboard(lang, kinds),
+                parse_mode="HTML",
             )
         except TelegramBadRequest as error:
             if "message is not modified" not in str(error).lower():
