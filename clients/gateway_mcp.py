@@ -88,10 +88,16 @@ TIME_ZONE_INVALID = "invalid"
 TIME_ZONE_NO_ACCESS = "no_access"
 TIME_ZONE_UNAVAILABLE = "unavailable"
 
+# Outcomes of the person's notification switches in the Notification Center (WP-568 F19).
+NOTIFICATIONS_OK = "ok"
+NOTIFICATIONS_NO_ACCESS = "no_access"
+NOTIFICATIONS_UNAVAILABLE = "unavailable"
+
 # Arguments of these tools carry the note text, its path or a personal setting.
 _REDACTED_ARGUMENT_TOOLS = frozenset({
     "set_person_time_zone", "personal_write", "personal_note_inbox", "capture_trace",
     "learning_ctx_diagnostic_step",
+    "notifications_catalog_update",
 })
 
 # _call() codes meaning "this person has no usable platform pass", as opposed to a gateway failure.
@@ -184,8 +190,9 @@ def _plan_error_outcome(tool_name: str, result: dict) -> tuple:
     return PLAN_UNAVAILABLE, body
 
 
-def _time_zone_refusal(result: dict) -> str:
-    """Classify an isError result of person_time_zone or set_person_time_zone."""
+def _refusal_code(result: dict) -> tuple:
+    """(error, no_access) of an isError result: its machine-readable error, if any, and whether
+    the gateway refused the person's access rather than the call itself."""
     text = next(
         (item.get("text") or "" for item in result.get("content", [])
          if isinstance(item, dict) and item.get("type") == "text"),
@@ -195,10 +202,21 @@ def _time_zone_refusal(result: dict) -> str:
         body = json.loads(text)
     except (TypeError, ValueError):
         body = None
-    if isinstance(body, dict) and body.get("error") == "invalid_time_zone":
+    error = body.get("error") if isinstance(body, dict) else None
+    no_access = (
+        error == "User not authenticated"
+        or result.get("error_code") == "auth"
+        or any(marker in text for marker in _ACCESS_REFUSAL_MARKERS)
+    )
+    return error, no_access
+
+
+def _time_zone_refusal(result: dict) -> str:
+    """Classify an isError result of person_time_zone or set_person_time_zone."""
+    error, no_access = _refusal_code(result)
+    if error == "invalid_time_zone":
         return TIME_ZONE_INVALID
-    not_signed_in = isinstance(body, dict) and body.get("error") == "User not authenticated"
-    if not_signed_in or result.get("error_code") == "auth" or any(marker in text for marker in _ACCESS_REFUSAL_MARKERS):
+    if no_access:
         return TIME_ZONE_NO_ACCESS
     logger.warning("Gateway: time zone tool refused")
     return TIME_ZONE_UNAVAILABLE
@@ -1188,6 +1206,51 @@ class GatewayMCPClient:
             return TIME_ZONE_SAVED
         logger.warning("Gateway: set_person_time_zone gave no confirmation")
         return TIME_ZONE_UNAVAILABLE
+
+    async def _notifications(self, tool_name: str, arguments: dict, telegram_user_id: int,
+                             best_effort: bool = False) -> tuple:
+        """(outcome, answer) of a Notification Center tool called as the person."""
+        result = await self._call(tool_name, arguments, telegram_user_id, timeout=5, best_effort=best_effort)
+        if result is None:
+            code = _last_call_error.get()
+            return (NOTIFICATIONS_NO_ACCESS if code in _NO_PASS_ERRORS else NOTIFICATIONS_UNAVAILABLE), {}
+        if result.get("isError"):
+            error, no_access = _refusal_code(result)
+            if no_access:
+                return NOTIFICATIONS_NO_ACCESS, {}
+            logger.warning("Gateway: %s refused: %s", tool_name, error)
+            return NOTIFICATIONS_UNAVAILABLE, {}
+        parsed = self._parse_text_content(result)
+        return (NOTIFICATIONS_OK, parsed) if isinstance(parsed, dict) else (NOTIFICATIONS_UNAVAILABLE, {})
+
+    async def notification_catalog(self, telegram_user_id: int) -> tuple:
+        """The person's notification kinds with their switches (gateway tool
+        notifications_catalog_read). Returns (NOTIFICATIONS_OK, list of kinds),
+        (NOTIFICATIONS_NO_ACCESS, []) or (NOTIFICATIONS_UNAVAILABLE, [])."""
+        outcome, answer = await self._notifications(
+            "notifications_catalog_read", {}, telegram_user_id, best_effort=True
+        )
+        if outcome != NOTIFICATIONS_OK:
+            return outcome, []
+        catalog = answer.get("catalog")
+        if not isinstance(catalog, list):
+            logger.warning("Gateway: notifications_catalog_read gave no catalog")
+            return NOTIFICATIONS_UNAVAILABLE, []
+        return NOTIFICATIONS_OK, catalog
+
+    async def set_notification_enabled(self, telegram_user_id: int, kind: str, enabled: bool) -> str:
+        """Pass the person's switch to the Notification Center, which owns it (gateway tool
+        notifications_catalog_update). NOTIFICATIONS_OK only when the center confirms the new state."""
+        outcome, answer = await self._notifications(
+            "notifications_catalog_update", {"kind": kind, "enabled": enabled}, telegram_user_id
+        )
+        if outcome != NOTIFICATIONS_OK:
+            return outcome
+        entry = answer.get("entry")
+        if isinstance(entry, dict) and entry.get("enabled") is enabled:
+            return NOTIFICATIONS_OK
+        logger.warning("Gateway: notifications_catalog_update gave no confirmation")
+        return NOTIFICATIONS_UNAVAILABLE
 
     async def note_tool(self, tool_name: str, arguments: dict, telegram_user_id: int,
                         timeout: float) -> tuple:

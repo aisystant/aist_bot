@@ -20,11 +20,13 @@ import re
 from datetime import datetime, timezone
 from typing import Optional
 
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton, LabeledPrice
 
 from core.learner_stage import learner_stage, load_stage_sources, stage_text
 from core.qualification import degree_from_profile, qualified_level
 from states.base import BaseState
+from states.common import notification_settings as notif_screen
 from states.common import time_zone_settings as tz_screen
 from i18n import t, get_language_name, SUPPORTED_LANGUAGES
 from db.queries.users import get_intern, update_intern
@@ -249,6 +251,7 @@ class SettingsState(BaseState):
                 InlineKeyboardButton(text="💝 " + t('donation.settings_label', lang), callback_data="upd_subscription"),
             ],
             [
+                InlineKeyboardButton(text="🔔 " + t('settings.notifications_label', lang), callback_data=notif_screen.OPEN_CALLBACK),
                 InlineKeyboardButton(text="📂 " + t('settings.mydata_link', lang), callback_data="settings_go_mydata"),
             ],
             [
@@ -314,6 +317,12 @@ class SettingsState(BaseState):
 
         if data == tz_screen.TYPE_CALLBACK:
             return await self._ask_time_zone(user, callback)
+
+        if data == notif_screen.OPEN_CALLBACK:
+            return await self._show_notifications(user, callback)
+
+        if data.startswith(notif_screen.SWITCH_PREFIX):
+            return await self._switch_notification(user, callback, data)
 
         if data == "upd_language":
             if not MULTILANG_ENABLED:
@@ -584,6 +593,37 @@ class SettingsState(BaseState):
             # WakaTime key) stays in place.
             await self._save_input_state(user, None, rejected_field=None)
         return None
+
+    async def _show_notifications(self, user, callback: CallbackQuery, notice: str = "") -> Optional[str]:
+        """What the platform sends the person, with a switch for each kind (WP-568 F19)."""
+        from clients.gateway_mcp import gateway_mcp
+
+        lang = self._get_lang(user)
+        chat_id = self._get_chat_id(user)
+        outcome, catalog = await gateway_mcp.notification_catalog(chat_id)
+        kinds = notif_screen.switchable(catalog)
+        nudges_off = (await get_intern(chat_id) or {}).get('notify_nudges') is False
+        try:
+            await callback.message.edit_text(
+                notif_screen.screen_text(lang, outcome, kinds, nudges_off, notice),
+                reply_markup=notif_screen.switches_keyboard(lang, kinds),
+                parse_mode="HTML",
+            )
+        except TelegramBadRequest as error:
+            if "message is not modified" not in str(error).lower():
+                raise
+        return None
+
+    async def _switch_notification(self, user, callback: CallbackQuery, data: str) -> Optional[str]:
+        """The center stores the choice; the screen is then drawn from the center again."""
+        from clients.gateway_mcp import gateway_mcp
+        from db.queries.events import log_event
+
+        chat_id = self._get_chat_id(user)
+        kind, enabled = notif_screen.picked_switch(data)
+        outcome = await gateway_mcp.set_notification_enabled(chat_id, kind, enabled)
+        await log_event(chat_id, 'settings_changed', {'field': 'notification_kind', 'outcome': outcome})
+        return await self._show_notifications(user, callback, notif_screen.failure_notice(self._get_lang(user), outcome))
 
     async def _show_language_options(self, user, callback: CallbackQuery) -> Optional[str]:
         """Показываем варианты языка."""

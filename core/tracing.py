@@ -69,9 +69,9 @@ class Trace:
 
 
 # Callback data that stands for a personal setting (WP-262 F12: a time zone button carries its
-# position in the zone list, which still identifies the zone) or an answer of the diagnostic survey
-# (WP-602). Traces and logs keep only the prefix.
-PRIVATE_CALLBACK_PREFIXES = ("tz_pick:", "diag:")
+# position in the zone list, which still identifies the zone; WP-568 F19: a notification switch)
+# or an answer of the diagnostic survey (WP-602). Traces and logs keep only the prefix.
+PRIVATE_CALLBACK_PREFIXES = ("tz_pick:", "upd_nc:", "diag:")
 
 
 def callback_label(data: Optional[str]) -> str:
