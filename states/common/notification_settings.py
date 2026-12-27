@@ -5,8 +5,9 @@ passes a press on, through the gateway and as the person: it keeps no copy of a 
 Descriptions and full titles come from the center, so a new kind appears without a bot release;
 the bot only adds short button names, so that two buttons fit in a row on a phone.
 
-Two views: the list of kinds, and the card of one kind (what for, what arrives, how often) with
-its switch, so that a person decides after reading, not before.
+Views: the list of kinds, and the card of one kind (what for, what arrives, how often) with its
+switch, so that a person decides after reading, not before. Turning reminders off asks once more:
+it cancels for good what the person set themselves.
 """
 
 from html import escape
@@ -22,6 +23,10 @@ from i18n import get_i18n, t
 OPEN_CALLBACK = "upd_notifications"
 CARD_PREFIX = "upd_ncard:"
 SWITCH_PREFIX = "upd_nc:"
+ASK_PREFIX = "upd_nask:"
+# The center cancels waiting messages of a kind when it is turned off, and turning it on again does
+# not bring them back. For hints that is no loss; these are the person's own.
+CONFIRMED_KINDS = frozenset({"reminder"})
 # A longer name is cut in half-width on a phone, so it gets a row of its own.
 PAIRED_NAME_MAX = 14
 # Telegram refuses a message over 4096 characters; the rest of the screen needs far less than 1000.
@@ -73,11 +78,25 @@ def list_keyboard(lang: str, kinds: list) -> InlineKeyboardMarkup:
 def card_keyboard(lang: str, kind: dict) -> InlineKeyboardMarkup:
     # The button carries the state to set, not "flip": a repeated press or a button of an old
     # message does what its label showed.
-    label, state = ('turn_off', 0) if kind['enabled'] else ('turn_on', 1)
-    switch = InlineKeyboardButton(
-        text=t(f'settings.notifications_{label}', lang), callback_data=f"{SWITCH_PREFIX}{state}:{kind['kind']}",
-    )
+    if not kind['enabled']:
+        label, data = 'turn_on', f"{SWITCH_PREFIX}1:{kind['kind']}"
+    elif kind['kind'] in CONFIRMED_KINDS:
+        label, data = 'turn_off', f"{ASK_PREFIX}{kind['kind']}"
+    else:
+        label, data = 'turn_off', f"{SWITCH_PREFIX}0:{kind['kind']}"
+    switch = InlineKeyboardButton(text=t(f'settings.notifications_{label}', lang), callback_data=data)
     return InlineKeyboardMarkup(inline_keyboard=[[switch], _back(lang, OPEN_CALLBACK)])
+
+
+def ask_text(lang: str, kind: dict) -> str:
+    return f"🔔 <b>{escape(_name(kind, lang))}</b>\n\n⚠️ {t('settings.notifications_ask_reminder', lang)}"
+
+
+def ask_keyboard(lang: str, kind: dict) -> InlineKeyboardMarkup:
+    confirm = InlineKeyboardButton(
+        text=t('settings.notifications_ask_confirm', lang), callback_data=f"{SWITCH_PREFIX}0:{kind['kind']}",
+    )
+    return InlineKeyboardMarkup(inline_keyboard=[[confirm], _back(lang, f"{CARD_PREFIX}{kind['kind']}")])
 
 
 def picked_switch(callback_data: str) -> tuple:
