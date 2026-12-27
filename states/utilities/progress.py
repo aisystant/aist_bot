@@ -800,11 +800,12 @@ class ProgressState(BaseState):
             stage = cp.get('stage', '—')
             stage_line = f"ступень {stage} — {self._CP_STAGE_LABELS.get(stage, str(stage))}"
             self_assessment_note = ""
+            cap_note = "Диагност может поставить максимум 4."
             is_capped = stage == 4 and learner_role_has_no_gaps(stage, cp.get('cp_scores'))
             higher = await load_higher_assigned_stage(self._get_chat_id(user), stage)
             if higher:
                 self_assessment_note = (
-                    f"По самооценке {stage_line}: выше четвёртой по одной самооценке не ставят. Засчитана большая.\n"
+                    f"По самооценке {stage_line}. {cap_note} Засчитана большая.\n"
                     if is_capped else f"По самооценке {stage_line}; засчитана большая.\n")
                 stage = higher["stage"]
                 stage_line = stage_text(higher, "ru")
@@ -821,7 +822,7 @@ class ProgressState(BaseState):
             else:
                 text += f"🎯 Ступень: <b>{stage_line.removeprefix('ступень ')}</b>\n"
                 if is_capped and not higher:
-                    text += "Выше четвёртой по одной самооценке не ставят.\n"
+                    text += f"{cap_note} Пятую ступень присваивает наставник.\n"
             text += self_assessment_note
             if bottleneck:
                 text += f"⚡ Узкое место{' по самооценке' if higher else ''}: <b>{describe_bottleneck(bottleneck)}</b>\n"
