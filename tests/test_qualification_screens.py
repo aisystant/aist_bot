@@ -258,6 +258,43 @@ async def test_cp_profile_qualified_with_learner_gap_shows_stage_to_add():
     assert "📚 Рекомендуется также пройти: <b>S1 «Собранность»" in text
 
 
+async def _cp_profile_with_platform(monkeypatch, platform, degree, cp_stage=2) -> str:
+    from clients.gateway_mcp import gateway_mcp
+    from states.utilities.progress import ProgressState
+
+    monkeypatch.setattr(gateway_mcp, "get_my_stage", AsyncMock(return_value=platform))
+    cp = {"stage": cp_stage, "bottleneck_slot": "cp.wld", "recommended_stream": f"S{cp_stage}", "cp_scores": {"cp.wld": 2}}
+    state = ProgressState.__new__(ProgressState)
+    state._show_section = AsyncMock()
+    await state._show_cp_profile({"chat_id": 42}, {"cp_profile": cp, "degree": degree}, "ru")
+    return state._show_section.await_args.args[1]
+
+
+async def test_cp_profile_counts_the_higher_assigned_stage(monkeypatch):
+    fifth = {"status": "calculated", "stage": 5, "as_of": "2026-10-30T01:35:13Z"}
+
+    qualified = await _cp_profile_with_platform(monkeypatch, fifth, REFORMER)
+    assert "🎯 Роль Ученика: <b>Проактивный (5/5) — присвоена расчётом 30.10.2026</b>" in qualified
+    assert "По самооценке ступень 2 — Практикующий; засчитана большая." in qualified
+    assert "⚡ Узкое место по самооценке: <b>Мировоззрение</b>" in qualified
+    assert "S1" not in qualified and "Рекомендуется также пройти" not in qualified
+
+    third = {"status": "mentor", "stage": 3, "as_of": "2026-10-30T01:35:13Z"}
+    learner = await _cp_profile_with_platform(monkeypatch, third, STUDENT)
+    assert "🎯 Ступень: <b>Систематический (3/5)" in learner
+    assert "Этап программы: <b>S2 «Агентность»" in learner
+
+
+async def test_cp_profile_keeps_the_self_assessment_when_nothing_higher_is_assigned(monkeypatch):
+    lower = {"status": "calculated", "stage": 1, "as_of": "2026-10-30T01:35:13Z"}
+    same = {"status": "self_assessment", "stage": 4, "as_of": "2026-10-30T01:35:13Z"}
+    equal = {**lower, "stage": 2}
+    for platform in (lower, equal, same, None):
+        text = await _cp_profile_with_platform(monkeypatch, platform, STUDENT)
+        assert "🎯 Ступень: <b>2 — Практикующий</b>" in text
+        assert "засчитана" not in text
+
+
 async def test_cp_profile_learner_stage_four_shows_both_options():
     from states.utilities.progress import ProgressState
 

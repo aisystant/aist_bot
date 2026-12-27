@@ -27,12 +27,14 @@ from aiogram.types import (
 
 from config import MARATHON_DAYS, Mode
 from core.activity_board import apply_ecosystem, apply_totals, last_7_days
+from core.learner_stage import load_higher_assigned_stage, stage_text
 from core.qualification import qualified_level
 from db.queries.cp_assessment import (
     PROGRAM_STAGE_LABELS,
     STAGE_NAMES,
     admission_note,
     learner_role_has_no_gaps,
+    program_stage_for,
     program_stage_for_stored_stream,
     qualification_programme,
 )
@@ -804,7 +806,14 @@ class ProgressState(BaseState):
             # Stages exist only inside «Ученик»; from «Работник» up — the qualification (WP-417 Ф8)
             qualification = qualified_level(cache.get('degree'))
             stage = cp.get('stage', '—')
-            stage_label = self._CP_STAGE_LABELS.get(stage, str(stage))
+            stage_line = f"ступень {stage} — {self._CP_STAGE_LABELS.get(stage, str(stage))}"
+            self_assessment_note = ""
+            higher = await load_higher_assigned_stage(self._get_chat_id(user), stage)
+            if higher:
+                self_assessment_note = f"По самооценке {stage_line}; засчитана большая.\n"
+                stage = higher["stage"]
+                stage_line = stage_text(higher, "ru")
+                programme_stage = program_stage_for(stage)
             # For «Работник» and above the programme comes from the qualification; the diagnostic
             # adds a separate learner-role line (pilot 15.11.2026, WP-385 Ф18)
             no_gaps = bool(qualification) and learner_role_has_no_gaps(stage, cp.get('cp_scores'))
@@ -812,13 +821,14 @@ class ProgressState(BaseState):
                 programme = qualification_programme(qualification) or "подберёт наставник"
                 text += f"🎓 Квалификация: <b>{html.escape(qualification)}</b>\n"
                 text += f"📚 Рекомендуется по квалификации: <b>{programme}</b>\n"
-                text += ("🎯 Роль Ученика: <b>пробелов нет</b>\n" if no_gaps
-                         else f"🎯 Роль Ученика: <b>ступень {stage} — {stage_label}</b>\n")
+                text += ("🎯 Роль Ученика: <b>пробелов нет</b>\n" if no_gaps and not higher
+                         else f"🎯 Роль Ученика: <b>{stage_line}</b>\n")
             else:
-                text += f"🎯 Ступень: <b>{stage} — {stage_label}</b>\n"
+                text += f"🎯 Ступень: <b>{stage_line.removeprefix('ступень ')}</b>\n"
+            text += self_assessment_note
             if bottleneck:
                 bottleneck_label = self._CP_SLOT_LABELS.get(bottleneck, bottleneck)
-                text += f"⚡ Узкое место: <b>{bottleneck_label}</b>\n"
+                text += f"⚡ Узкое место{' по самооценке' if higher else ''}: <b>{bottleneck_label}</b>\n"
             else:
                 text += "⚡ Узких мест нет\n"
             if programme_stage and not no_gaps:
