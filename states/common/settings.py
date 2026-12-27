@@ -324,6 +324,11 @@ class SettingsState(BaseState):
         if data.startswith(notif_screen.CARD_PREFIX):
             return await self._show_notifications(user, callback, picked=data.removeprefix(notif_screen.CARD_PREFIX))
 
+        if data.startswith(notif_screen.ASK_PREFIX):
+            return await self._show_notifications(
+                user, callback, picked=data.removeprefix(notif_screen.ASK_PREFIX), ask=True,
+            )
+
         if data.startswith(notif_screen.SWITCH_PREFIX):
             return await self._switch_notification(user, callback, data)
 
@@ -598,9 +603,10 @@ class SettingsState(BaseState):
         return None
 
     async def _show_notifications(
-        self, user, callback: CallbackQuery, picked: str = "", notice: str = "",
+        self, user, callback: CallbackQuery, picked: str = "", notice: str = "", ask: bool = False,
     ) -> Optional[str]:
-        """What the platform sends the person: the card of the picked kind, else the list (WP-568 F19)."""
+        """What the platform sends the person: the card of the picked kind (or the question before
+        turning it off), else the list (WP-568 F19)."""
         from clients.gateway_mcp import gateway_mcp
 
         lang = self._get_lang(user)
@@ -610,7 +616,10 @@ class SettingsState(BaseState):
         nudges_off = (await get_intern(chat_id) or {}).get('notify_nudges') is False
         # A button of an old message may name a kind that has no working switch any more.
         kind = next((item for item in kinds if item['kind'] == picked), None)
-        if kind:
+        if kind and ask and kind['enabled']:
+            text = notif_screen.ask_text(lang, kind)
+            keyboard = notif_screen.ask_keyboard(lang, kind)
+        elif kind:
             text = notif_screen.card_text(lang, kind, nudges_off, notice)
             keyboard = notif_screen.card_keyboard(lang, kind)
         else:

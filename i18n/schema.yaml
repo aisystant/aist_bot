@@ -95,8 +95,8 @@ welcome:
       ru: "🎯 Уровень: Т1 «Старт» — привяжи аккаунт чтобы открыть функции"
       en: "🎯 Level: T1 «Start» — link your account to unlock features"
     t1:
-      ru: "🎯 Уровень: Т1 «Старт» — 30 дней бесплатного доступа"
-      en: "🎯 Level: T1 «Start» — 30 days free access"
+      ru: "🎯 Уровень: Т1 «Старт» — бесплатные функции, без подписки"
+      en: "🎯 Level: T1 «Start» — free features, no subscription"
     t2:
       ru: "📘 Уровень: Т2 «Изучение» (подписка активна)"
       en: "📘 Level: T2 «Learning» (subscription active)"
@@ -1291,6 +1291,14 @@ settings:
     ru: "🔕 Выключить"
     en: "🔕 Turn off"
 
+  notifications_ask_reminder:
+    ru: "Все напоминания, которые ты уже поставил через Помощника и которые ещё не пришли, отменятся навсегда. Если потом включить снова, они не вернутся: придётся поставить заново. Выключить?"
+    en: "All reminders you set through your Assistant that have not arrived yet will be cancelled for good. Turning this on again will not bring them back: you would have to set them anew. Turn off?"
+
+  notifications_ask_confirm:
+    ru: "🔕 Да, выключить"
+    en: "🔕 Yes, turn off"
+
   notification_name_digest:
     ru: "Сводки"
     en: "Digests"
@@ -1322,6 +1330,10 @@ settings:
   notification_name_action_confirmation:
     ru: "Подтверждения"
     en: "Confirmations"
+
+  notification_name_reminder:
+    ru: "Напоминания"
+    en: "Reminders"
 
   schedule_label:
     ru: "Расписание"

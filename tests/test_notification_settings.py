@@ -250,13 +250,14 @@ SHORT_NAMES = {
     "subscription_renewal_reminder": "Продление",
     "channel_mention": "Упоминания",
     "action_confirmation": "Подтверждения",
+    "reminder": "Напоминания",
 }
 
 
 @pytest.mark.parametrize("lang", ["ru", "en", "es", "fr", "zh"])
-def test_the_eight_kinds_of_today_take_four_rows_in_every_language(lang):
+def test_the_kinds_of_today_stand_in_pairs_in_every_language(lang):
     rows = screen.list_keyboard(lang, [_kind(name) for name in SHORT_NAMES]).inline_keyboard
-    assert [len(row) for row in rows] == [2, 2, 2, 2, 1]
+    assert [len(row) for row in rows] == [2, 2, 2, 2, 1, 1]
     names = [button.text.removeprefix("✅ ") for row in rows[:-1] for button in row]
     assert not any("T-" in name for name in names) and len(set(names)) == len(SHORT_NAMES)
     if lang == "ru":
@@ -273,7 +274,7 @@ def test_button_data_leaves_room_for_a_kind_name_of_54_characters():
 @pytest.mark.parametrize("lang", ["ru", "en", "es", "fr", "zh"])
 def test_every_language_has_every_text_of_the_screen(lang):
     names = ("label", "about", "intro", "nudges_off", "no_access", "unavailable", "not_saved", "purpose", "content",
-             "cadence", "state_on", "state_off", "off_effect", "turn_on", "turn_off")
+             "cadence", "state_on", "state_off", "off_effect", "turn_on", "turn_off", "ask_reminder", "ask_confirm")
     for name in names:
         text = t(f"settings.notifications_{name}", lang)
         assert not text.startswith("settings.")
@@ -286,6 +287,7 @@ def test_traces_and_logs_keep_only_the_prefix_of_a_switch():
 
     assert callback_label("upd_nc:0:digest") == "upd_nc:*"
     assert callback_label("upd_ncard:digest") == "upd_ncard:*"
+    assert callback_label("upd_nask:reminder") == "upd_nask:*"
 
 
 async def test_the_settings_handler_does_not_log_the_choice(caplog):
@@ -380,6 +382,29 @@ async def test_a_press_goes_to_the_center_and_the_card_is_read_again():
     assert "⚠️" not in text and text.startswith("🔔 <b>Сводки</b>")
     # The log names the setting and its outcome, never the kind or the choice.
     assert log_event.call_args[0][2] == {"field": "notification_kind", "outcome": gw.NOTIFICATIONS_OK}
+
+
+REMINDERS = (gw.NOTIFICATIONS_OK, [_kind("reminder")])
+
+
+async def test_turning_reminders_off_asks_first_and_changes_nothing():
+    (off,), _ = screen.card_keyboard("ru", _kind("reminder")).inline_keyboard
+    assert (off.text, off.callback_data) == ("🔕 Выключить", "upd_nask:reminder")
+    text, gateway, _ = await _press(off.callback_data, catalog=REMINDERS)
+    assert "отменятся навсегда" in text and text.startswith("🔔 <b>Напоминания</b>")
+    gateway.set_notification_enabled.assert_not_awaited()
+    (confirm,), (back,) = screen.ask_keyboard("ru", _kind("reminder")).inline_keyboard
+    assert (confirm.callback_data, back.callback_data) == ("upd_nc:0:reminder", "upd_ncard:reminder")
+    _, gateway, _ = await _press(confirm.callback_data, catalog=REMINDERS)
+    gateway.set_notification_enabled.assert_awaited_once_with(USER, "reminder", False)
+
+
+async def test_an_old_question_about_reminders_already_off_shows_the_card():
+    off = (gw.NOTIFICATIONS_OK, [_kind("reminder", enabled=False)])
+    text, _, _ = await _press("upd_nask:reminder", catalog=off)
+    assert "Сейчас выключено" in text and "навсегда" not in text
+    (switch,), _ = screen.card_keyboard("ru", _kind("reminder", enabled=False)).inline_keyboard
+    assert switch.callback_data == "upd_nc:1:reminder"
 
 
 async def test_a_press_that_was_not_saved_is_said_above_the_real_state():
