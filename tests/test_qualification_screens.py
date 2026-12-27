@@ -233,7 +233,7 @@ async def test_cp_profile_shows_qualification_for_reformer():
 
     assert "🎓 Квалификация: <b>Реформатор</b>" in text
     assert "Ступень" not in text
-    assert "Узкое место" in text and "Профиль по слотам" in text   # the rest of the diagnostic stays
+    assert "Узкое место" in text and "Ваши ответы по темам" in text   # the rest of the diagnostic stays
 
 
 async def test_cp_profile_reformer_programme_by_qualification_and_no_learner_gaps():
@@ -258,12 +258,13 @@ async def test_cp_profile_qualified_with_learner_gap_shows_stage_to_add():
     assert "📚 Рекомендуется также пройти: <b>S1 «Собранность»" in text
 
 
-async def _cp_profile_with_platform(monkeypatch, platform, degree, cp_stage=2) -> str:
+async def _cp_profile_with_platform(monkeypatch, platform, degree, cp_stage=2, scores=None) -> str:
     from clients.gateway_mcp import gateway_mcp
     from states.utilities.progress import ProgressState
 
     monkeypatch.setattr(gateway_mcp, "get_my_stage", AsyncMock(return_value=platform))
-    cp = {"stage": cp_stage, "bottleneck_slot": "cp.wld", "recommended_stream": f"S{cp_stage}", "cp_scores": {"cp.wld": 2}}
+    cp = {"stage": cp_stage, "bottleneck_slot": "cp.wld", "recommended_stream": f"S{cp_stage}",
+          "cp_scores": scores or {"cp.wld": 2}}
     state = ProgressState.__new__(ProgressState)
     state._show_section = AsyncMock()
     await state._show_cp_profile({"chat_id": 42}, {"cp_profile": cp, "degree": degree}, "ru")
@@ -276,7 +277,7 @@ async def test_cp_profile_counts_the_higher_assigned_stage(monkeypatch):
     qualified = await _cp_profile_with_platform(monkeypatch, fifth, REFORMER)
     assert "🎯 Роль Ученика: <b>Проактивный (5/5) — присвоена расчётом 30.10.2026</b>" in qualified
     assert "По самооценке ступень 2 — Практикующий; засчитана большая." in qualified
-    assert "⚡ Узкое место по самооценке: <b>Мировоззрение</b>" in qualified
+    assert "⚡ Узкое место по самооценке: <b>мировоззрение и системный взгляд</b>" in qualified
     assert "S1" not in qualified and "Рекомендуется также пройти" not in qualified
 
     third = {"status": "mentor", "stage": 3, "as_of": "2026-10-30T01:35:13Z"}
@@ -315,6 +316,30 @@ async def test_cp_profile_keeps_stage_for_student_and_unknown():
 
 # All fives with the attitude answer at 5: the stage-5 sign (LR.L5.REQ.07, WP-602 И-65).
 _FIVES = {**{s: 5 for s in ("cp.rhy", "cp.wld", "cp.skl", "cp.int", "cp.agt")}, "cp.att": 5}
+
+
+async def test_cp_profile_explains_why_all_fives_give_stage_4(monkeypatch):
+    fifth = {"status": "calculated", "stage": 5, "as_of": "2026-10-30T01:35:13Z"}
+    fourth = {"status": "calculated", "stage": 4, "as_of": "2026-10-30T01:35:13Z"}
+    cap = "по одной самооценке не ставят"
+
+    higher = await _cp_profile_with_platform(monkeypatch, fifth, REFORMER, cp_stage=4, scores=_FIVES)
+    assert f"По самооценке ступень 4 — Дисциплинированный: выше четвёртой {cap}. Засчитана большая." in higher
+    learner = await _cp_profile_with_platform(monkeypatch, fourth, STUDENT, cp_stage=4, scores=_FIVES)
+    assert f"Выше четвёртой {cap}." in learner
+
+    fours = dict.fromkeys(_FIVES, 4)
+    for platform in (fifth, fourth):
+        assert cap not in await _cp_profile_with_platform(monkeypatch, platform, STUDENT, cp_stage=4, scores=fours)
+
+
+async def test_cp_profile_names_every_answer_without_codes(monkeypatch):
+    fourth = {"status": "calculated", "stage": 4, "as_of": "2026-10-30T01:35:13Z"}
+
+    text = await _cp_profile_with_platform(monkeypatch, fourth, STUDENT, cp_stage=4, scores={**_FIVES, "cp.iwe": 5})
+
+    assert "• Отношение к своему делу: ●●●●● 5" in text
+    assert "cp." not in text
 
 
 def test_learner_role_has_no_gaps():

@@ -53,9 +53,7 @@ class TestDiagnoseImports:
     def test_import_progress_labels(self):
         from states.utilities.progress import ProgressState
         assert hasattr(ProgressState, '_CP_STAGE_LABELS')
-        assert hasattr(ProgressState, '_CP_SLOT_LABELS')
         assert len(ProgressState._CP_STAGE_LABELS) == 5
-        assert len(ProgressState._CP_SLOT_LABELS) == 6
 
 
 # ─── 2. _show_cp_profile() rendering ──────────────────────
@@ -109,7 +107,7 @@ class TestShowCpProfile:
         assert sent, "Должен отправить сообщение"
         text = sent[0]
         assert "Практикующий" in text, "Должен показать название ступени"
-        assert "Навыки" in text, "Должен показать bottleneck по-русски (cp.skl→Навыки)"
+        assert "Узкое место: <b>умение выбирать и применять способы саморазвития</b>" in text
         # Stored S2 = stage 2 → programme stage S1 by the admission table (WP-385 Ф18.2)
         assert "Этап программы: <b>S1 «Собранность»" in text, "Должен показать этап программы"
         assert "2026-11-16" in text, "Должен показать дату valid_until"

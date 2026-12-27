@@ -33,7 +33,7 @@ STAGE_NAMES = {
 }
 
 # Readable names of the slots (bottleneck_slot): the only cp.* → text map for people, used by
-# core/onboarder/x3.py; do not copy it into UI code.
+# core/onboarder/x3.py and the diagnostic profile screen; do not copy it into UI code.
 SLOT_NAMES_RU = {
     "cp.rhy": "регулярность и ритм занятий",
     "cp.wld": "мировоззрение и системный взгляд",
