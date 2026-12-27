@@ -29,6 +29,8 @@ from states.common.consultation import _detect_role  # noqa: E402
     "Наставник помоги",
     "Mentor, help me",
     "mentor help me please",
+    "«Наставник, помоги мне разобраться»",
+    '"Mentor, help me"',
 ])
 def test_explicit_mentor_prefix_detected(q):
     assert _detect_role(q) == "mentor"

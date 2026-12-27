@@ -152,13 +152,18 @@ _ROLE_PREFIXES = {
 }
 
 
+def _normalize_question(question: str) -> str:
+    """Lowercase text without opening quotes: a pasted «Наставник, …» still names the role."""
+    return question.lower().strip().lstrip(' «"„“\'')
+
+
 def detect_mentor_intent(question: str) -> Optional[str]:
     """Под-интент Наставника (WP-498 Ф11): «назвать понятие» или None (= «застрял»).
 
     Явный префикс «Наставник, …» → проверка по расширенному списку остатка
     фразы; без префикса → только якорные фразы (_CONCEPT_NAMING_PATTERNS).
     """
-    q = question.lower().strip()
+    q = _normalize_question(question)
     for prefix in _ROLE_PREFIXES['mentor']:
         if q.startswith(prefix):
             rest = q[len(prefix):].lstrip(" ,:;!-—")
@@ -234,7 +239,7 @@ def _detect_role(question: str) -> Optional[str]:
     Returns:
         "navigator" | "diagnostician" | "mentor" | None (Консультант по умолчанию)
     """
-    q = question.lower().strip()
+    q = _normalize_question(question)
 
     # 1. Explicit role prefix (highest priority) — единственный путь к
     # самостоятельным navigator/diagnostician.
