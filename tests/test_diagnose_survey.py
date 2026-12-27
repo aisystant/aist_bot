@@ -448,3 +448,20 @@ async def test_details_open_without_the_survey_and_can_be_retried(world):
     world.anonymous.assert_awaited_with({"details:2": 1})
     assert world.texts() == [diagnose.MORE_FAILED, "подробно"]
     world.bridge.assert_not_awaited()
+
+
+async def test_button_on_the_progress_screen_starts_the_survey(world, monkeypatch):
+    """The person is on that screen: the general handler of its buttons must not take the tap first."""
+    from handlers import callbacks
+
+    dispatcher = MagicMock(is_sm_active=True, route_callback=AsyncMock())
+    monkeypatch.setattr("handlers.get_dispatcher", lambda: dispatcher)
+    monkeypatch.setattr(callbacks, "get_intern", AsyncMock(return_value={"current_state": "utility.progress"}))
+    callback = MagicMock(data="progress_go_diagnose", message=world.message, answer=AsyncMock())
+
+    await callbacks.callbacks_router.callback_query.trigger(callback, state=FakeState())
+
+    dispatcher.route_callback.assert_not_awaited()
+    callback.answer.assert_awaited_once_with()
+    world.gateway.diagnostic_step.assert_awaited_once_with(CHAT_ID, question=None, answer=None)
+    assert world.texts() == [question_step()["show"]]

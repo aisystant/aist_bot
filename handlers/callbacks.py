@@ -636,6 +636,15 @@ async def cb_go_progress(callback: CallbackQuery, state: FSMContext):
     await cmd_progress(callback.message)
 
 
+@callbacks_router.callback_query(F.data == "progress_go_diagnose")
+async def cb_progress_go_diagnose(callback: CallbackQuery, state: FSMContext):
+    """Start the survey from the diagnostic profile screen; works on an old screen too, so no state filter."""
+    from handlers.diagnose import cmd_diagnose
+
+    await callback.answer()
+    await cmd_diagnose(callback.message, state)
+
+
 async def _is_in_sm_progress_state(callback: CallbackQuery) -> bool | dict:
     """Фильтр: пользователь в utility.progress стейте SM. Returns dict to avoid double get_intern."""
     from handlers import get_dispatcher

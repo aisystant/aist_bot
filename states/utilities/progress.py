@@ -913,9 +913,6 @@ class ProgressState(BaseState):
 
         if data == "progress_go_assessment":
             return "go_assessment"
-        if data == "progress_go_diagnose":
-            await callback.answer("Используйте /diagnose (~3 мин)", show_alert=True)
-            return None
         if data == "progress_settings":
             return "settings"
         if data == "progress_exit":

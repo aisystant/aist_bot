@@ -175,7 +175,7 @@ async def _why_not_saved(chat_id: int, profile_account: str | None) -> str | Non
 
 @diagnose_router.message(Command("diagnose"))
 async def cmd_diagnose(message: Message, state: FSMContext) -> None:
-    """Entry point, also called from the onboarding and consent screens."""
+    """Entry point, also called from the onboarding, consent and progress screens."""
     with _only_one(message.chat.id) as is_free:
         if is_free:
             await _start(message, state)
