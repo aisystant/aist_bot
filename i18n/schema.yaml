@@ -95,8 +95,8 @@ welcome:
       ru: "🎯 Уровень: Т1 «Старт» — привяжи аккаунт чтобы открыть функции"
       en: "🎯 Level: T1 «Start» — link your account to unlock features"
     t1:
-      ru: "🎯 Уровень: Т1 «Старт» — 30 дней бесплатного доступа"
-      en: "🎯 Level: T1 «Start» — 30 days free access"
+      ru: "🎯 Уровень: Т1 «Старт» — бесплатные функции, без подписки"
+      en: "🎯 Level: T1 «Start» — free features, no subscription"
     t2:
       ru: "📘 Уровень: Т2 «Изучение» (подписка активна)"
       en: "📘 Level: T2 «Learning» (subscription active)"
