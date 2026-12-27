@@ -321,12 +321,13 @@ _FIVES = {**{s: 5 for s in ("cp.rhy", "cp.wld", "cp.skl", "cp.int", "cp.agt")}, 
 async def test_cp_profile_explains_why_all_fives_give_stage_4(monkeypatch):
     fifth = {"status": "calculated", "stage": 5, "as_of": "2026-10-30T01:35:13Z"}
     fourth = {"status": "calculated", "stage": 4, "as_of": "2026-10-30T01:35:13Z"}
-    cap = "по одной самооценке не ставят"
+    cap = "Диагност может поставить максимум 4."
 
     higher = await _cp_profile_with_platform(monkeypatch, fifth, REFORMER, cp_stage=4, scores=_FIVES)
-    assert f"По самооценке ступень 4 — Дисциплинированный: выше четвёртой {cap}. Засчитана большая." in higher
+    assert f"По самооценке ступень 4 — Дисциплинированный. {cap} Засчитана большая." in higher
     learner = await _cp_profile_with_platform(monkeypatch, fourth, STUDENT, cp_stage=4, scores=_FIVES)
-    assert f"Выше четвёртой {cap}." in learner
+    assert f"{cap} Пятую ступень присваивает наставник." in learner
+    assert "присваивает наставник" not in higher   # next to a fifth stage assigned earlier by the calculation
 
     fours = dict.fromkeys(_FIVES, 4)
     for platform in (fifth, fourth):
