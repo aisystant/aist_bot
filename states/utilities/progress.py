@@ -33,6 +33,7 @@ from db.queries.cp_assessment import (
     PROGRAM_STAGE_LABELS,
     STAGE_NAMES,
     admission_note,
+    describe_bottleneck,
     learner_role_has_no_gaps,
     program_stage_for,
     program_stage_for_stored_stream,
@@ -771,15 +772,6 @@ class ProgressState(BaseState):
 
     _CP_STAGE_LABELS = STAGE_NAMES["ru"]
 
-    _CP_SLOT_LABELS = {
-        "cp.rhy": "Ритм",
-        "cp.wld": "Мировоззрение",
-        "cp.skl": "Навыки",
-        "cp.iwe": "IWE",
-        "cp.int": "Интеграция",
-        "cp.agt": "Агентность",
-    }
-
     @staticmethod
     def _programme_stage_line(programme_stage: str, stage, qualified: bool) -> str:
         """Personal Development stage by the admission table, worded as in /diagnose (WP-385 Ф18)."""
@@ -808,9 +800,12 @@ class ProgressState(BaseState):
             stage = cp.get('stage', '—')
             stage_line = f"ступень {stage} — {self._CP_STAGE_LABELS.get(stage, str(stage))}"
             self_assessment_note = ""
+            is_capped = stage == 4 and learner_role_has_no_gaps(stage, cp.get('cp_scores'))
             higher = await load_higher_assigned_stage(self._get_chat_id(user), stage)
             if higher:
-                self_assessment_note = f"По самооценке {stage_line}; засчитана большая.\n"
+                self_assessment_note = (
+                    f"По самооценке {stage_line}: выше четвёртой по одной самооценке не ставят. Засчитана большая.\n"
+                    if is_capped else f"По самооценке {stage_line}; засчитана большая.\n")
                 stage = higher["stage"]
                 stage_line = stage_text(higher, "ru")
                 programme_stage = program_stage_for(stage)
@@ -825,10 +820,11 @@ class ProgressState(BaseState):
                          else f"🎯 Роль Ученика: <b>{stage_line}</b>\n")
             else:
                 text += f"🎯 Ступень: <b>{stage_line.removeprefix('ступень ')}</b>\n"
+                if is_capped and not higher:
+                    text += "Выше четвёртой по одной самооценке не ставят.\n"
             text += self_assessment_note
             if bottleneck:
-                bottleneck_label = self._CP_SLOT_LABELS.get(bottleneck, bottleneck)
-                text += f"⚡ Узкое место{' по самооценке' if higher else ''}: <b>{bottleneck_label}</b>\n"
+                text += f"⚡ Узкое место{' по самооценке' if higher else ''}: <b>{describe_bottleneck(bottleneck)}</b>\n"
             else:
                 text += "⚡ Узких мест нет\n"
             if programme_stage and not no_gaps:
@@ -837,9 +833,10 @@ class ProgressState(BaseState):
 
             scores = cp.get('cp_scores') or {}
             if scores:
-                text += "\n<b>Профиль по слотам:</b>\n"
+                text += "\n<b>Ваши ответы по темам:</b>\n"
                 for slot, score in scores.items():
-                    label = self._CP_SLOT_LABELS.get(slot, slot)
+                    name = describe_bottleneck(slot)
+                    label = name[:1].upper() + name[1:]
                     filled = int(score)
                     bar = "●" * filled + "○" * (5 - filled)
                     text += f"• {label}: {bar} {score}\n"
