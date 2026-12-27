@@ -2991,8 +2991,8 @@ help:
     en: "Subscription"
 
   subscription_info:
-    ru: "Лента, консультант, заметки и планы доступны по подписке.\nПервые 30 дней — бесплатно. Оформить: /settings"
-    en: "Feed, consultant, notes and plans require a subscription.\nFirst 30 days free. Subscribe: /settings"
+    ru: "Лента, консультант, заметки и планы доступны по подписке.\nОформить: /settings"
+    en: "Feed, consultant, notes and plans require a subscription.\nSubscribe: /settings"
 
   feedback:
     ru: "Замечания и предложения"
