@@ -368,3 +368,31 @@ async def test_a_pinned_voice_operation_never_falls_back_to_the_bot_writer():
     )
     assert run.outcome.status is NoteStatus.UNSURE
     run.append.assert_not_awaited()
+
+
+def _note_tool(*answers):
+    return patch("clients.gateway_mcp.gateway_mcp.note_tool", AsyncMock(side_effect=answers))
+
+
+@pytest.mark.asyncio
+async def test_disconnecting_without_a_subscription_still_withdraws_the_consent():
+    from handlers.github import _revoke_platform_notes
+
+    message = AsyncMock()
+    with (
+        patch.object(platform_notes, "enabled_for", return_value=True),
+        _note_tool(("no_subscription", {}), ("ok", {"outcome": "ok", "configured": True, "enabled": False})) as tool,
+    ):
+        await _revoke_platform_notes(message, CHAT)
+    assert tool.await_args.args[1] == {"action": "revoke"}
+    message.answer.assert_awaited_once_with("Запись заметок через платформу тоже выключена.")
+
+
+@pytest.mark.asyncio
+async def test_a_failed_withdrawal_is_reported():
+    from handlers.github import _switch_platform_notes_off
+
+    with _note_tool(("unknown", {})):
+        assert (await _switch_platform_notes_off(CHAT)).startswith("Не получилось выключить")
+    with _note_tool(("ok", {"outcome": "ok", "configured": False})):
+        assert await _switch_platform_notes_off(CHAT) == "Заметки записывает бот."

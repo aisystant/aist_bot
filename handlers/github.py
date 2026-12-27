@@ -396,9 +396,10 @@ async def _platform_notes_switch(telegram_user_id: int) -> tuple[str, InlineKeyb
             "off", "Выключить запись заметок"
         )
     if inbox is None:
-        line = "Платформа не ответила: не знаю, кто записывает заметки."
-    else:
-        line = _not_enabled_state(inbox)
+        # Reading the setting needs a subscription, switching off does not: offer what works.
+        line = "Не удалось прочитать настройку заметок: нет подписки или платформа не ответила."
+        return line, _platform_notes_button("off", "Выключить запись заметок")
+    line = _not_enabled_state(inbox)
     return line, _platform_notes_button("on", "Включить запись заметок через платформу")
 
 
@@ -452,7 +453,10 @@ async def _switch_platform_notes_on(telegram_user_id: int) -> str:
 
 
 async def _switch_platform_notes_off(telegram_user_id: int) -> str:
-    if await platform_notes.disable(telegram_user_id):
+    stored = await platform_notes.disable(telegram_user_id)
+    if stored is not None:
+        if not stored.get("configured"):
+            return _not_enabled_state(stored)
         return "Выключено: заметки не записываются, пока не включите снова (/github)."
     return "Не получилось выключить: платформа не ответила. Повторите позже."
 
@@ -464,13 +468,14 @@ async def _revoke_platform_notes(message: Message, telegram_user_id: int) -> Non
     inbox = await platform_notes.inbox(telegram_user_id)
     if inbox is not None and not inbox.get("enabled"):
         return
-    if await platform_notes.disable(telegram_user_id):
-        await message.answer("Запись заметок через платформу тоже выключена.")
-    else:
+    stored = await platform_notes.disable(telegram_user_id)
+    if stored is None:
         await message.answer(
             "Платформа не ответила: запись заметок через неё осталась включённой. "
             "Повторите /github disconnect"
         )
+    elif stored.get("configured"):
+        await message.answer("Запись заметок через платформу тоже выключена.")
 
 
 @github_router.callback_query(F.data == "github_select_knowledge_repo")
