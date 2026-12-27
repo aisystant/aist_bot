@@ -138,6 +138,17 @@ async def load_platform_stage(chat_id: int) -> Optional[dict]:
     return answer
 
 
+async def load_higher_assigned_stage(chat_id: int, self_stage) -> Optional[dict]:
+    """The stage the platform or a mentor assigned, when it is above the self-assessment; None otherwise.
+
+    The larger of the two is counted, as in the /diagnose result (learning-context-service).
+    """
+    if not isinstance(self_stage, int):
+        return None
+    info = _from_platform(await load_platform_stage(chat_id) or {})
+    return info if info and info["assigned"] and info["stage"] > self_stage else None
+
+
 async def load_self_assessment(derived: Optional[dict], degree: Optional[dict], chat_id: int) -> Optional[dict]:
     """Latest unexpired self-assessment, read only when the screen will use it; None otherwise.
 
