@@ -433,7 +433,7 @@ async def test_short_result_ends_the_survey_and_offers_the_details(world, kind, 
 
     world.bridge.assert_awaited_once_with(world.message.bot, CHAT_ID, OUTCOME)
     assert state.data["survey"] is None  # the answers are not kept after the end
-    assert [(b.text, b.callback_data) for b in world.buttons()] == [("1 — Подробнее о ступени", "diag:more:details:2:1")]
+    assert [(b.text, b.callback_data) for b in world.buttons()] == [("Подробнее о ступени", "diag:more:details:2:1")]
 
 
 async def test_details_open_without_the_survey_and_can_be_retried(world):
