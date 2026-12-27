@@ -103,15 +103,22 @@ def _truncate_label(label: str, max_len: int = LABEL_ON_BUTTON) -> str:
     return cut.rstrip(",.;:") + "…"
 
 
+def _button_text(option: dict, options: list[dict]) -> str:
+    """The number and the beginning of the label; a single option needs no number."""
+    label = _truncate_label(option["label"])
+    return label if len(options) == 1 else f"{option['value']} — {label}"
+
+
 def _keyboard(step: dict) -> InlineKeyboardMarkup | None:
-    """One button per option: the number and the beginning of the label."""
+    """One button per option."""
     if not step.get("question"):
         return None
     prefix = CB_MORE if step["kind"] in FINAL_KINDS else CB_ANSWER
+    options = step.get("options", [])
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text=f"{option['value']} — {_truncate_label(option['label'])}",
+        [InlineKeyboardButton(text=_button_text(option, options),
                               callback_data=f"{prefix}:{step['question']}:{option['value']}")]
-        for option in step.get("options", [])
+        for option in options
     ])
 
 
