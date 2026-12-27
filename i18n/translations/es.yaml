@@ -15,7 +15,7 @@ welcome:
   pause_navigator: "¡Bienvenido de vuelta! Llevas {days} días ausente. El Navegador puede ayudarte a retomar el ritmo."
   tier_label:
     t0: "🟢 Inicio — vincula Aisystant para desbloquear todas las funciones"
-    t1: "🟢 Inicio — prueba todas las funciones gratis por 30 días"
+    t1: "🟢 Inicio — funciones gratuitas, sin suscripción"
     t2: "📘 Aprendizaje — suscripción activa"
     t3: "🧬 Personalización — Gemelo Digital conectado"
     t4: "🚀 Creación — todas las funciones desbloqueadas"
