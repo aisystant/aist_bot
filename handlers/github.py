@@ -397,7 +397,7 @@ async def _platform_notes_switch(telegram_user_id: int) -> tuple[str, InlineKeyb
         )
     if inbox is None:
         # Reading the setting needs a subscription, switching off does not: offer what works.
-        line = "Платформа не ответила: не знаю, кто записывает заметки."
+        line = "Не удалось прочитать настройку заметок: нет подписки или платформа не ответила."
         return line, _platform_notes_button("off", "Выключить запись заметок")
     line = _not_enabled_state(inbox)
     return line, _platform_notes_button("on", "Включить запись заметок через платформу")
