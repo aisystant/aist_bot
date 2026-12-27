@@ -253,18 +253,11 @@ async def enable(chat_id: int, repo: str, branch: str, path: str) -> str | None:
     return reason
 
 
-async def disable(chat_id: int) -> bool:
-    current = await inbox(chat_id)
-    if current is None:
-        return False
-    if not current.get("configured"):
-        return True
+async def disable(chat_id: int) -> dict | None:
+    """Withdraw the consent; works without a subscription. The stored setting, None on failure."""
     from clients.gateway_mcp import gateway_mcp
 
     transport, answer = await gateway_mcp.note_tool(
-        "personal_note_inbox",
-        {"action": "set", "source": current["source"], "path": current["path"], "enabled": False},
-        chat_id,
-        timeout=_ATTEMPT_TIMEOUT_S,
+        "personal_note_inbox", {"action": "revoke"}, chat_id, timeout=_ATTEMPT_TIMEOUT_S
     )
-    return transport == "ok" and answer.get("outcome") == "ok"
+    return answer if transport == "ok" and answer.get("outcome") == "ok" else None
