@@ -1195,3 +1195,27 @@ that a failed read restores the prior role and preserves the original error.
 CI runs the F80 tests in the PostgreSQL 16 job with an explicit binary path
 and rejects skipped cases. They are separate from the offline release smoke
 profile, which forbids network connections.
+
+### First payment gift (migration 062)
+
+`062_wp5_f80_first_contract_gift.py` is manual, like 061: preflight by default,
+`--apply --rollback <new file>` to install. It must run as the owner of the
+rewards database and grants nothing by itself. It also reads `persona` and
+`payment_registry` to write a `first_payment_guard` row (source `backfill-etl`, no
+points) for everyone who paid for a learning platform subscription before the
+contract table existed: a returning payer is not a first one. It adds:
+
+- `apply_first_contract_gifts_v1(since, limit)`: pays the amount of the
+  `first_payment_detected` rule, without multiplier or caps, once per account,
+  by its very first contract, if that one is paid, not cancelled and started at
+  or after `since` (not before 2026-06-01). A guest pass is
+  skipped: it neither earns the gift nor uses it up. The projection
+  worker calls it when `FIRST_CONTRACT_GIFT_SINCE` is set. Gifts take event ids
+  below -3000000000000 from `first_contract_gift_seq` and have no journal event;
+  `payload_snapshot.contract_id` names the source.
+- `first_contract_gift_candidates_v1(since)`: the accounts such a call would pay.
+- `points_level_v1(account)`: the scale row that pays the account. `/points`
+  reads the daily cap through it; until 062 is installed the cap is not shown.
+
+The gift counts towards the daily total, as the referral bonus does, so on that
+day it uses up part of the daily cap for other actions.
