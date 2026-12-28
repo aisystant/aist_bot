@@ -1125,6 +1125,19 @@ preflight by default, `--apply --rollback <file outside the repository>` to
 replace the function). The helper still never substitutes today's contract
 status for missing history.
 
+Points start at Student stage 2 ("Practicing"). Below qualification level 5 the
+stage decides, for levels 1-3 exactly as for Student (4): stage 1 or no stage
+evidence earns nothing, a stage from 2 up earns by its own multiplier. Before,
+numbers 1-3 selected the multipliers of Student stages 1-3 (0, 0.4, 0.6) and the
+stage was ignored. A level missing from the profile is read from the latest
+usable (`level_number` 1-11) `qualification_granted` record of the learning
+platform journal; when both are silent the calculation assumes Student.
+Installed by `061_wp5_f80_accrual_from_practicing.py` (same command-line options
+as 060; the calculation is replaced under its own owner role, as in 052). It
+patches the deployed body in place, because that body also carries WP-427 changes
+made outside this repository. Points credited earlier are neither withdrawn nor
+recalculated.
+
 The same subscription policy covers the fixed referral amount. Ineligible
 amounts still increase `earned_total`; the function returns zero so the worker
 does not add spendable points. The worker's derived first-payment/referral
