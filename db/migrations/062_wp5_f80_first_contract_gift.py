@@ -14,6 +14,11 @@ The first-payment gift is exactly the amount of its rule (pilot decision 2026-12
 This script grants nothing. The projection worker calls the function only once its
 FIRST_CONTRACT_GIFT_SINCE variable is set.
 
+Prerequisite in the subscription database: the foreign reader of 052 also needs
+the payment reference of a contract (052 grants it on a new setup):
+  GRANT SELECT (activating_payment_ref) ON public.contract
+   TO rewards_subscription_fdw_reader;
+
 REWARDS_URL must be an owner connection to rewards; PERSONA_URL and
 PAYMENT_REGISTRY_URL are only read. --apply requires a new --rollback file outside
 the repository.
@@ -55,6 +60,12 @@ FROM _foreign_subscription.contract c, _foreign_reference.reward_rules r,
  public.first_payment_guard g, public.applied_events a, public.point_balances b,
  _foreign_reference.loyalty_pool_config l
 WHERE FALSE
+"""
+# Read a real row as the engine: its foreign reader has fewer rights than the owner's,
+# and a query that returns nothing never reaches the other database.
+CONTRACT_SAMPLE = """
+SELECT contract_id, account_id, valid_from, status, activating_payment_ref
+FROM _foreign_subscription.contract LIMIT 1
 """
 ACCOUNT_NUMBERS = """
 SELECT account_id, traits->>'aisystant_suser_id' AS suser_id
@@ -104,6 +115,19 @@ async def read_baseline(conn):
     if await conn.fetchval("SELECT has_schema_privilege($1,'public','CREATE')", ENGINE):
         raise RuntimeError("Engine unexpectedly has CREATE on public; review first")
     return definition
+
+
+async def require_contract_access(conn):
+    """Read a contract as the engine; a refusal aborts the caller's transaction."""
+    await conn.execute(f"SET LOCAL ROLE {ENGINE}")
+    try:
+        await conn.execute(CONTRACT_SAMPLE)
+    except asyncpg.InsufficientPrivilegeError:
+        raise RuntimeError(
+            "The engine cannot read contract.activating_payment_ref; grant it to"
+            " rewards_subscription_fdw_reader first, nothing was changed"
+        ) from None
+    await conn.execute("RESET ROLE")
 
 
 async def read_attributes(conn):
@@ -187,6 +211,7 @@ async def migrate(conn, rollback, payers):
         definition = await read_baseline(conn)
         patched = patch_compute(definition)
         await conn.execute(REQUIRED_COLUMNS)
+        await require_contract_access(conn)
         if rollback is None:
             print(f"Baseline verified, {len(payers)} earlier payers; no changes made.")
             return

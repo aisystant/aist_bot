@@ -1422,6 +1422,21 @@ def test_gift_preflight_changes_nothing(levels_installed, gift_installer):
     assert levels_installed.query("SELECT * FROM first_payment_guard") == []
 
 
+def test_engine_without_access_to_the_payment_reference_is_refused(
+    levels_installed, gift_installer, tmp_path
+):
+    engine = gift_installer.ENGINE
+    levels_installed.execute(f"""REVOKE SELECT ON _foreign_subscription.contract FROM {engine};
+    GRANT SELECT (contract_id,account_id,valid_from,valid_to,status)
+     ON _foreign_subscription.contract TO {engine};""")
+    rollback = tmp_path / "gift-rollback.sql"
+    for path in (None, rollback):
+        with pytest.raises(RuntimeError, match="activating_payment_ref"):
+            install(gift_installer, levels_installed, path, PAYERS)
+    assert not rollback.exists()
+    assert digest(levels_installed, gift_installer.COMPUTE) == gift_installer.EXPECTED
+
+
 def test_earlier_payers_are_matched_by_the_platform_number(gift_installer):
     class Source:
         def __init__(self, *rows):

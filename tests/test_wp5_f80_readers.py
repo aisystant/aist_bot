@@ -217,12 +217,14 @@ async def seed_sources(connections):
     await connections["subscription"].execute(f"""
         CREATE TABLE public.contract (
             contract_id uuid, account_id uuid, valid_from timestamptz,
-            valid_to timestamptz, status text, private_note text);
+            valid_to timestamptz, status text,
+            activating_payment_ref text, private_note text);
         CREATE TABLE public.contract_event (
             event_id bigint, contract_id uuid, event_type text,
             occurred_at timestamptz, snapshot jsonb);
         INSERT INTO public.contract VALUES
-            ('{CONTRACT}','{ACCOUNT}','2026-01-01T00:00:00Z',NULL,'active','private');
+            ('{CONTRACT}','{ACCOUNT}','2026-01-01T00:00:00Z',NULL,'active',
+             'lms_subscription:1','private');
     """)
     await connections["subscription"].execute(
         "INSERT INTO public.contract_event VALUES(1,$1::text::uuid,'created',"
@@ -269,7 +271,8 @@ async def seed_foreign_tables(rewards, cluster):
             account_id uuid,rcs_current jsonb,indicators jsonb,qualification_level integer)
             SERVER indicators_srv OPTIONS(schema_name 'public',table_name 'calculated_profile');
         CREATE FOREIGN TABLE _foreign_subscription.contract (
-            contract_id uuid,account_id uuid,valid_from timestamptz,valid_to timestamptz,status text)
+            contract_id uuid,account_id uuid,valid_from timestamptz,valid_to timestamptz,status text,
+            activating_payment_ref text)
             SERVER subscription_srv OPTIONS(schema_name 'public',table_name 'contract');
         GRANT USAGE ON SCHEMA _foreign_learning,_foreign_indicators TO {ENGINE};
         GRANT SELECT ON _foreign_learning.domain_event,_foreign_indicators.calculated_profile TO {ENGINE};

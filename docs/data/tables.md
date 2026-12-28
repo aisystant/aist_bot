@@ -1203,7 +1203,10 @@ profile, which forbids network connections.
 rewards database and grants nothing by itself. It also reads `persona` and
 `payment_registry` to write a `first_payment_guard` row (source `backfill-etl`, no
 points) for everyone who paid for a learning platform subscription before the
-contract table existed: a returning payer is not a first one. It adds:
+contract table existed: a returning payer is not a first one. If 052 readers were
+prepared before 062 existed, first run in the subscription database
+`GRANT SELECT (activating_payment_ref) ON public.contract TO rewards_subscription_fdw_reader`;
+the preflight reads a contract as the engine and refuses without it. It adds:
 
 - `apply_first_contract_gifts_v1(since, limit)`: pays the amount of the
   `first_payment_detected` rule, without multiplier or caps, once per account,
