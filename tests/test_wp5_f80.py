@@ -8,6 +8,7 @@ The tested migration is loaded verbatim; only its FDW relations are local tables
 """
 
 import asyncio
+import hashlib
 import importlib.util
 import json
 import os
@@ -937,3 +938,155 @@ def test_rollback_file_inside_the_repository_is_refused(installer, before):
     with pytest.raises(RuntimeError, match="outside the repository"):
         install(installer, before, ROOT / "rollback.sql")
     before.apply(succeeds=False)
+
+
+# 061: points start at Uchenik stage 2.
+SCALE_MULTIPLIERS = {1: 0, 2: 0.4, 3: 0.6, 4: 0.8, 5: 1, 6: 1.3, 12: 5}
+
+
+@pytest.fixture
+def levels_installer(db, monkeypatch):
+    """061 against the repository bodies: the deployed hashes are replaced by theirs."""
+    spec = importlib.util.spec_from_file_location(
+        "wp5_f80_061", ROOT / "db/migrations/061_wp5_f80_accrual_from_practicing.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    db.execute("ALTER TABLE _foreign_learning.domain_event ADD COLUMN payload jsonb;")
+    for level, multiplier in SCALE_MULTIPLIERS.items():
+        db.execute(
+            f"UPDATE _foreign_reference.qualification_levels_v4 SET qual_mult={multiplier} WHERE level_number={level};"
+        )
+    monkeypatch.setattr(
+        module, "EXPECTED", {name: digest(db, name) for name in module.EXPECTED}
+    )
+    return module
+
+
+@pytest.fixture
+def levels_installed(db, levels_installer, tmp_path):
+    install(levels_installer, db, tmp_path / "rollback.sql")
+    return db
+
+
+def digest(database, signature):
+    body = database.query(
+        f"SELECT pg_get_functiondef({literal(signature)}::regprocedure) AS body"
+    )[0]["body"]
+    return hashlib.sha256(body.strip().encode()).hexdigest()
+
+
+def grant(database, event_id, level, at="2026-01-01T00:00:00Z"):
+    database.execute(
+        "INSERT INTO _foreign_learning.domain_event(id,account_id,event_type,occurred_at,payload) VALUES "
+        f"({event_id},{literal(ACCOUNT)},'qualification_granted',{literal(at)},{literal(json.dumps({'level_number': level}))});"
+    )
+
+
+def confirmed_stage(database, value):
+    database.execute(
+        f"INSERT INTO _foreign_learning.stage_transitions VALUES ({literal(ACCOUNT)},{value},'2026-01-01');"
+    )
+
+
+def credited(database):
+    database.event()
+    database.apply()
+    return float(database.applied()[0]["effective"])
+
+
+@pytest.mark.parametrize("source", ["profile", "journal"])
+@pytest.mark.parametrize(
+    ("level", "amount"), [(1, 0), (2, 0), (3, 0), (4, 0), (5, 13), (11, 50)]
+)
+def test_level_decides_from_profile_or_journal(levels_installed, source, level, amount):
+    if source == "profile":
+        levels_installed.profile(qualification=level)
+    else:
+        grant(levels_installed, 100, level)
+    assert credited(levels_installed) == amount
+
+
+@pytest.mark.parametrize(("value", "amount"), [(1, 0), (2, 4), (3, 6), (4, 8), (5, 10)])
+@pytest.mark.parametrize("known", [True, False])
+def test_uchenik_is_paid_by_stage_from_practicing(
+    levels_installed, value, amount, known
+):
+    if known:
+        grant(levels_installed, 100, 4)
+    confirmed_stage(levels_installed, value)
+    assert credited(levels_installed) == amount
+
+
+@pytest.mark.parametrize("level", [1, 2, 3])
+@pytest.mark.parametrize(("value", "amount"), [(1, 0), (2, 4), (4, 8)])
+def test_confirmed_stage_pays_below_uchenik(levels_installed, level, value, amount):
+    levels_installed.profile(qualification=level)
+    confirmed_stage(levels_installed, value)
+    assert credited(levels_installed) == amount
+
+
+def test_stage_does_not_change_levels_above_uchenik(levels_installed):
+    levels_installed.profile(qualification=5)
+    confirmed_stage(levels_installed, 2)
+    assert credited(levels_installed) == 13
+
+
+def test_changed_mapping_text_is_refused(levels_installer):
+    with pytest.raises(RuntimeError, match="exactly one"):
+        levels_installer.patch_compute("BEGIN END")
+
+
+def test_profile_level_wins_over_journal(levels_installed):
+    levels_installed.profile(qualification=5)
+    grant(levels_installed, 100, 11)
+    assert credited(levels_installed) == 13
+
+
+def test_profile_without_level_uses_latest_valid_grant(levels_installed):
+    levels_installed.profile(qualification="NULL")
+    grant(levels_installed, 100, 5, "2026-01-02T00:00:00Z")
+    grant(levels_installed, 101, 11, "2026-01-01T00:00:00Z")
+    grant(levels_installed, 102, "broken", "2026-01-03T00:00:00Z")
+    grant(levels_installed, 103, 12, "2026-01-04T00:00:00Z")
+    assert credited(levels_installed) == 13
+
+
+def test_worker_role_still_credits_and_ownership_is_kept(levels_installed):
+    levels_installed.profile(qualification=5)
+    levels_installed.contract()
+    assert credited(levels_installed) == 13
+    assert levels_installed.balances() == [{"points": 13, "earned_total": 13}]
+    assert levels_installed.query(
+        "SELECT has_schema_privilege('rewards_points_engine_owner','public','CREATE') AS can_create"
+    ) == [{"can_create": False}]
+
+
+def test_levels_preflight_changes_nothing(db, levels_installer):
+    install(levels_installer, db, None)
+    db.profile(qualification=3)
+    assert credited(db) == 6
+
+
+def test_rollback_restores_both_bodies_and_second_run_refuses(
+    db, levels_installer, tmp_path
+):
+    before = [digest(db, name) for name in levels_installer.EXPECTED]
+    rollback = tmp_path / "rollback.sql"
+    install(levels_installer, db, rollback)
+    assert all(
+        old != digest(db, name)
+        for old, name in zip(before, levels_installer.EXPECTED, strict=True)
+    )
+    with pytest.raises(RuntimeError, match="already applied"):
+        install(levels_installer, db, tmp_path / "second.sql")
+    db.execute(rollback.read_text())
+    assert [digest(db, name) for name in levels_installer.EXPECTED] == before
+
+
+def test_nonzero_first_row_is_refused(db, levels_installer, tmp_path):
+    db.execute(
+        "UPDATE _foreign_reference.qualification_levels_v4 SET qual_mult=0.2 WHERE level_number=1;"
+    )
+    with pytest.raises(RuntimeError, match="not zero"):
+        install(levels_installer, db, tmp_path / "rollback.sql")
