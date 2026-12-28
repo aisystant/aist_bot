@@ -21,7 +21,7 @@ Cross-database commits are not atomic. Source views/read grants may remain if a
 later step fails. For recovery, inspect the named objects; do not retry by
 rotating a reader already in use. For rollback, first restore the old rewards
 functions and remove their new foreign-table dependencies, then drop only the
-three views created here. Revoke the subscription reader's five contract-column
+three views created here. Revoke the subscription reader's six contract-column
 SELECT grants, public USAGE and subscription CONNECT; drop the engine's
 subscription_srv user mapping before dropping a newly created, otherwise unused
 rewards_subscription_fdw_reader role. Existing learning/indicators readers and
@@ -42,7 +42,14 @@ import asyncpg
 OWNER = "neondb_owner"
 ENGINE = "rewards_points_engine_owner"
 SUB_READER = "rewards_subscription_fdw_reader"
-CONTRACT_COLUMNS = ("contract_id", "account_id", "valid_from", "valid_to", "status")
+CONTRACT_COLUMNS = (
+    "contract_id",
+    "account_id",
+    "valid_from",
+    "valid_to",
+    "status",
+    "activating_payment_ref",  # used by 062: a gift needs a paid contract
+)
 
 
 @dataclass(frozen=True)

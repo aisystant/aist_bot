@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import tempfile
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 import asyncpg
@@ -899,14 +900,14 @@ def before(db):
     return db
 
 
-def install(installer, database, rollback):
+def install(installer, database, rollback, *data):
     async def call():
         fields = dict(part.split("=", 1) for part in shlex.split(database.dsn))
         conn = await asyncpg.connect(
             host=fields["host"], user=fields["user"], database=fields["dbname"]
         )
         try:
-            await installer.migrate(conn, rollback)
+            await installer.migrate(conn, rollback, *data)
         finally:
             await conn.close()
 
@@ -1090,3 +1091,422 @@ def test_nonzero_first_row_is_refused(db, levels_installer, tmp_path):
     )
     with pytest.raises(RuntimeError, match="not zero"):
         install(levels_installer, db, tmp_path / "rollback.sql")
+
+
+# 062: a fixed gift by the first paid contract.
+EARLIER_PAYER = "00000000-0000-0000-0000-000000000003"
+PAYERS = [(uuid.UUID(EARLIER_PAYER), 41, datetime(2024, 3, 1, tzinfo=timezone.utc))]
+GIFT_SINCE = "2026-06-01T00:00:00Z"
+GIFT_START = "2026-07-01T00:00:00Z"
+GIFT_END = "2026-08-01T00:00:00Z"
+GIFT_SCHEMA = """
+ALTER TABLE _foreign_subscription.contract ADD COLUMN activating_payment_ref text DEFAULT 'lms:1';
+CREATE TABLE public.first_payment_guard (
+ account_id uuid PRIMARY KEY,payment_ref text NOT NULL,occurred_at timestamptz,legacy_id bigint,
+ source text NOT NULL CHECK (source IN ('live','backfill-worker','backfill-etl','manual')),
+ created_at timestamptz NOT NULL DEFAULT now());
+UPDATE _foreign_reference.reward_rules SET amount=100,is_marker=false,max_per_day=1
+ WHERE trigger_event='first_payment_detected';
+UPDATE _foreign_reference.qualification_levels_v4 SET action_cap=10;
+"""
+
+
+@pytest.fixture
+def gift_installer(levels_installed, monkeypatch):
+    spec = importlib.util.spec_from_file_location(
+        "wp5_f80_062", ROOT / "db/migrations/062_wp5_f80_first_contract_gift.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    levels_installed.execute(GIFT_SCHEMA)
+    monkeypatch.setattr(module, "EXPECTED", digest(levels_installed, module.COMPUTE))
+    return module
+
+
+@pytest.fixture
+def gifts(levels_installed, gift_installer, tmp_path):
+    install(gift_installer, levels_installed, tmp_path / "gift-rollback.sql", PAYERS)
+    return levels_installed
+
+
+def guard(database):
+    """Guard rows other than those of the installer."""
+    return database.query(
+        "SELECT account_id,payment_ref,source FROM first_payment_guard WHERE source<>'backfill-etl'"
+    )
+
+
+def grant_gifts(database, since=GIFT_SINCE, limit=100, *, succeeds=True):
+    """Call the function exactly as the worker does, under its narrow role."""
+    result = database.execute(
+        "SET ROLE projection_writer_rewards;"
+        f"SELECT public.apply_first_contract_gifts_v1({literal(since)},{limit});",
+        succeeds=succeeds,
+    )
+    return json.loads(result) if succeeds else None
+
+
+def test_gift_is_the_full_amount_once_and_guarded(gifts):
+    contract_id = gifts.contract(start=GIFT_START, end=GIFT_END)
+    assert grant_gifts(gifts) == {"credited": 1, "failed": 0}
+    assert gifts.balances() == [{"points": 100, "earned_total": 100}]
+    row = gifts.applied()[0]
+    assert row["event_id"] < -3000000000000
+    assert (row["event_type"], row["effective"], row["qual_mult"]) == (
+        "first_payment_detected",
+        100,
+        1.0,
+    )
+    assert row["external_id"] == f"first-contract:{contract_id}"
+    assert guard(gifts) == [
+        {"account_id": ACCOUNT, "payment_ref": "lms:1", "source": "live"}
+    ]
+    assert grant_gifts(gifts) == {"credited": 0, "failed": 0}
+    assert gifts.balances() == [{"points": 100, "earned_total": 100}]
+
+
+def test_gift_adds_to_an_existing_wallet_and_keeps_its_last_event(gifts):
+    gifts.execute(
+        "INSERT INTO point_balances(account_id,points,earned_total,last_event_id) "
+        f"VALUES ({literal(ACCOUNT)},5,40,77);"
+    )
+    gifts.contract(start=GIFT_START, end=GIFT_END)
+    grant_gifts(gifts)
+    assert gifts.query(
+        "SELECT points,earned_total,last_event_id FROM point_balances"
+    ) == [{"points": 105, "earned_total": 140, "last_event_id": 77}]
+
+
+@pytest.mark.parametrize(
+    "obstacle",
+    [
+        "contract_before_start_date",
+        "contract_not_started",
+        "unpaid",
+        "cancelled",
+        "pending",
+        "cancelled_earlier",
+        "unpaid_earlier",
+        "guarded",
+        "may_gift",
+    ],
+)
+def test_no_gift(gifts, obstacle):
+    dates = {"start": GIFT_START, "end": GIFT_END}
+    if obstacle == "contract_before_start_date":
+        gifts.contract()
+    if obstacle == "cancelled_earlier":
+        gifts.contract(status="cancelled")
+    if obstacle == "unpaid_earlier":
+        gifts.contract()
+        gifts.execute(
+            "UPDATE _foreign_subscription.contract SET activating_payment_ref=NULL;"
+        )
+    if obstacle == "contract_not_started":
+        dates = {"start": "2999-01-01", "end": "2999-02-01"}
+    status = obstacle if obstacle in ("cancelled", "pending") else "active"
+    gifts.contract(status=status, **dates)
+    if obstacle == "unpaid":
+        gifts.execute(
+            "UPDATE _foreign_subscription.contract SET activating_payment_ref=NULL;"
+        )
+    if obstacle == "guarded":
+        gifts.execute(
+            "INSERT INTO first_payment_guard(account_id,payment_ref,source) "
+            f"VALUES ({literal(ACCOUNT)},'x','live');"
+        )
+    if obstacle == "may_gift":
+        gifts.execute(
+            "INSERT INTO applied_events(event_id,account_id,event_type,effective) "
+            f"VALUES (5,{literal(ACCOUNT)},'subscription_first_purchased',100);"
+        )
+    assert grant_gifts(gifts) == {"credited": 0, "failed": 0}
+    assert gifts.balances() == []
+
+
+def test_unprovable_contract_does_not_block_others_and_is_retried(gifts):
+    broken = gifts.contract(start=GIFT_START, end=GIFT_END)
+    gifts.lifecycle(broken, snapshot={"status": "active"}, kind="created")
+    gifts.contract(start="2026-07-02", end=GIFT_END, owner=OTHER)
+    assert grant_gifts(gifts) == {"credited": 1, "failed": 1}
+    assert [row["account_id"] for row in gifts.applied()] == [OTHER]
+    assert [row["account_id"] for row in guard(gifts)] == [OTHER]
+    gifts.execute("DELETE FROM _foreign_subscription.contract_event;")
+    assert grant_gifts(gifts) == {"credited": 1, "failed": 0}
+
+
+def test_gift_without_subscription_evidence_leaves_the_balance_alone(gifts):
+    contract_id = gifts.contract(start=GIFT_START, end=GIFT_END)
+    paused = {"status": "paused", "valid_from": GIFT_START, "valid_to": GIFT_END}
+    gifts.lifecycle(contract_id, at=GIFT_START, snapshot=paused, kind="created")
+    assert grant_gifts(gifts) == {"credited": 1, "failed": 0}
+    assert gifts.balances() == [{"points": 0, "earned_total": 100}]
+
+
+def test_limit_is_respected(gifts):
+    for owner in (ACCOUNT, OTHER):
+        gifts.contract(start=GIFT_START, end=GIFT_END, owner=owner)
+    assert grant_gifts(gifts, limit=1) == {"credited": 1, "failed": 0}
+    assert len(gifts.applied()) == 1
+
+
+def test_failed_contract_does_not_use_up_the_limit(gifts):
+    broken = gifts.contract(start=GIFT_START, end=GIFT_END)
+    gifts.lifecycle(broken, snapshot={"status": "active"}, kind="created")
+    gifts.contract(start="2026-07-02", end=GIFT_END, owner=OTHER)
+    assert grant_gifts(gifts, limit=1) == {"credited": 1, "failed": 1}
+
+
+def test_returning_payer_gets_no_gift(gifts):
+    gifts.contract(start=GIFT_START, end=GIFT_END, owner=EARLIER_PAYER)
+    assert grant_gifts(gifts) == {"credited": 0, "failed": 0}
+    assert gifts.query("SELECT payment_ref,legacy_id FROM first_payment_guard") == [
+        {"payment_ref": "legacy:41", "legacy_id": 41}
+    ]
+
+
+def test_guest_pass_neither_earns_nor_uses_up_the_gift(gifts):
+    gifts.contract(start=GIFT_START, end=GIFT_END)
+    gifts.execute(
+        "UPDATE _foreign_subscription.contract SET activating_payment_ref='guest-pass:1';"
+    )
+    assert grant_gifts(gifts) == {"credited": 0, "failed": 0}
+    paid = gifts.contract(start="2026-08-01", end="2026-09-01")
+    assert grant_gifts(gifts) == {"credited": 1, "failed": 0}
+    assert gifts.applied()[0]["external_id"] == f"first-contract:{paid}"
+
+
+def test_conditional_rule_does_not_set_the_gift(gifts):
+    gifts.execute(
+        "CREATE TEMP TABLE r AS SELECT * FROM _foreign_reference.reward_rules "
+        "WHERE trigger_event='first_payment_detected';"
+        "UPDATE r SET rule_id=gen_random_uuid(),amount=7,valid_from='2026-03-01',"
+        "match_condition='{\"automatic\": true}';"
+        "INSERT INTO _foreign_reference.reward_rules SELECT * FROM r;"
+    )
+    gifts.contract(start=GIFT_START, end=GIFT_END)
+    grant_gifts(gifts)
+    assert [row["effective"] for row in gifts.applied()] == [100]
+
+
+def connect(database):
+    fields = dict(part.split("=", 1) for part in shlex.split(database.dsn))
+    return asyncpg.connect(
+        host=fields["host"], user=fields["user"], database=fields["dbname"]
+    )
+
+
+@pytest.mark.parametrize("commits", [True, False])
+def test_gift_waits_for_the_payment_hook_of_the_same_account(gifts, commits):
+    gifts.contract(start=GIFT_START, end=GIFT_END)
+
+    async def race():
+        hook, scan = await connect(gifts), await connect(gifts)
+        transaction = hook.transaction()
+        await transaction.start()
+        await hook.execute(
+            "INSERT INTO first_payment_guard(account_id,payment_ref,source) VALUES ($1,'p:1','live')",
+            uuid.UUID(ACCOUNT),
+        )
+        gift = asyncio.create_task(
+            scan.fetchval(
+                f"SELECT apply_first_contract_gifts_v1('{GIFT_SINCE}',10)::text"
+            )
+        )
+        await asyncio.sleep(0.3)
+        assert not gift.done()
+        # The hook takes the account lock second, as compute does; this must not deadlock.
+        await hook.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended('wp547:account:'||$1,0))",
+            ACCOUNT,
+        )
+        await (transaction.commit() if commits else transaction.rollback())
+        result = json.loads(await asyncio.wait_for(gift, 10))
+        await hook.close()
+        await scan.close()
+        return result
+
+    assert asyncio.run(race()) == {"credited": 0 if commits else 1, "failed": 0}
+    assert len(guard(gifts)) == 1
+
+
+def test_simultaneous_scans_pay_once(gifts):
+    for owner in (ACCOUNT, OTHER):
+        gifts.contract(start=GIFT_START, end=GIFT_END, owner=owner)
+
+    async def scans():
+        connections = [await connect(gifts) for _ in range(4)]
+        results = await asyncio.gather(
+            *(
+                conn.fetchval(
+                    f"SELECT apply_first_contract_gifts_v1('{GIFT_SINCE}',10)::text"
+                )
+                for conn in connections
+            )
+        )
+        for conn in connections:
+            await conn.close()
+        return [json.loads(result)["credited"] for result in results]
+
+    assert sum(asyncio.run(scans())) == 2
+    assert gifts.balances() == [{"points": 100, "earned_total": 100}] * 2
+
+
+@pytest.mark.parametrize(
+    "since,limit", [(None, 1), (GIFT_SINCE, 0), ("2026-05-31T23:59:59Z", 1)]
+)
+def test_missing_date_or_limit_is_refused(gifts, since, limit):
+    grant_gifts(gifts, since, limit, succeeds=False)
+
+
+@pytest.mark.parametrize(
+    "switch_off",
+    [
+        "UPDATE _foreign_reference.reward_rules SET valid_to='2026-01-01';",
+        "UPDATE _foreign_reference.loyalty_pool_config SET use_v4_formula=false;",
+    ],
+)
+def test_switched_off_points_are_refused_without_using_up_the_gift(gifts, switch_off):
+    gifts.contract(start=GIFT_START, end=GIFT_END)
+    gifts.execute(switch_off)
+    grant_gifts(gifts, succeeds=False)
+    assert guard(gifts) == []
+
+
+def test_payment_event_pays_the_same_fixed_gift(gifts):
+    gifts.profile(qualification=11)
+    gifts.event(17, event_type="payment_received")
+    gifts.apply(-34, event_type="first_payment_detected")
+    row = gifts.applied()[0]
+    assert (row["effective"], row["qual_mult"], row["cap_truncated"]) == (
+        100,
+        1.0,
+        False,
+    )
+
+
+@pytest.mark.parametrize("level", [None, 1, 3, 4, 5, 11, 12])
+@pytest.mark.parametrize("stage", [None, 2, 5])
+def test_reader_level_equals_the_paying_level(gifts, level, stage):
+    if level:
+        gifts.profile(qualification=level)
+    if stage:
+        confirmed_stage(gifts, stage)
+    credited(gifts)
+    paying = gifts.applied()[0]["payload_snapshot"]["level"]
+    assert gifts.query(f"SELECT points_level_v1({literal(ACCOUNT)}) AS level") == [
+        {"level": paying}
+    ]
+
+
+def test_only_the_intended_roles_can_run_the_new_functions(gifts, gift_installer):
+    gifts.execute("CREATE ROLE wp5_stranger;")
+    try:
+        rights = {
+            signature: [
+                gifts.query(
+                    f"SELECT has_function_privilege({literal(role)},{literal(signature)},'EXECUTE') AS ok"
+                )[0]["ok"]
+                for role in ("projection_writer_rewards", "wp5_stranger")
+            ]
+            for signature in gift_installer.NEW_FUNCTIONS
+        }
+    finally:
+        gifts.execute("DROP ROLE wp5_stranger;")
+    assert list(rights.values()) == [[True, False], [False, False], [False, False]]
+
+
+def test_gift_preflight_changes_nothing(levels_installed, gift_installer):
+    install(gift_installer, levels_installed, None, PAYERS)
+    assert digest(levels_installed, gift_installer.COMPUTE) == gift_installer.EXPECTED
+    assert levels_installed.query("SELECT * FROM first_payment_guard") == []
+
+
+def test_engine_without_access_to_the_payment_reference_is_refused(
+    levels_installed, gift_installer, tmp_path
+):
+    engine = gift_installer.ENGINE
+    levels_installed.execute(f"""REVOKE SELECT ON _foreign_subscription.contract FROM {engine};
+    GRANT SELECT (contract_id,account_id,valid_from,valid_to,status)
+     ON _foreign_subscription.contract TO {engine};""")
+    rollback = tmp_path / "gift-rollback.sql"
+    for path in (None, rollback):
+        with pytest.raises(RuntimeError, match="activating_payment_ref"):
+            install(gift_installer, levels_installed, path, PAYERS)
+    assert not rollback.exists()
+    assert digest(levels_installed, gift_installer.COMPUTE) == gift_installer.EXPECTED
+
+
+def test_earlier_payers_are_matched_by_the_platform_number(gift_installer):
+    class Source:
+        def __init__(self, *rows):
+            self.rows = rows
+
+        async def fetch(self, _sql):
+            return self.rows
+
+    numbers = Source({"suser_id": "7", "account_id": ACCOUNT})
+    paid = Source(
+        {"suser_id": "7", "id": 41, "paid_at": "t"},
+        {"suser_id": "8", "id": 42, "paid_at": "t"},
+    )
+    read = gift_installer.read_earlier_payers
+    assert asyncio.run(read(numbers, paid)) == [(ACCOUNT, 41, "t")]
+    with pytest.raises(RuntimeError, match="history is unavailable"):
+        asyncio.run(read(numbers, Source()))
+    shared = Source(*numbers.rows, {"suser_id": "7", "account_id": OTHER})
+    with pytest.raises(RuntimeError, match="several accounts"):
+        asyncio.run(read(shared, paid))
+
+
+def test_gift_rollback_restores_everything(levels_installed, gift_installer, tmp_path):
+    rollback = tmp_path / "gift-rollback.sql"
+    levels_installed.execute(
+        "INSERT INTO first_payment_guard(account_id,payment_ref,source) "
+        f"VALUES ({literal(OTHER)},'legacy:1','backfill-etl');"
+    )
+    install(gift_installer, levels_installed, rollback, PAYERS)
+    levels_installed.contract(start=GIFT_START, end=GIFT_END)
+    grant_gifts(levels_installed)
+    with pytest.raises(RuntimeError, match="already applied"):
+        install(gift_installer, levels_installed, tmp_path / "second.sql", PAYERS)
+    levels_installed.execute(rollback.read_text())
+    assert digest(levels_installed, gift_installer.COMPUTE) == gift_installer.EXPECTED
+    # Granted gifts keep their guard; of the payer rows only the installer's own go.
+    assert {
+        row["account_id"]
+        for row in levels_installed.query("SELECT account_id FROM first_payment_guard")
+    } == {ACCOUNT, OTHER}
+    # A second installation proves that nothing was left behind and ids are not reused.
+    install(gift_installer, levels_installed, tmp_path / "again.sql", PAYERS)
+    assert levels_installed.query(
+        "SELECT nextval('first_contract_gift_seq') AS id"
+    ) == [{"id": 2}]
+
+
+def test_points_screen_shows_the_cap_of_the_paying_level(gifts, monkeypatch):
+    from db.queries import rewards
+
+    gifts.execute(
+        "ALTER TABLE _foreign_reference.loyalty_pool_config ADD COLUMN valid_from timestamptz;"
+        "UPDATE _foreign_reference.qualification_levels_v4 SET action_cap=level_number*10;"
+    )
+    gifts.profile(qualification=4)
+    confirmed_stage(gifts, 2)
+
+    async def cap():
+        fields = dict(part.split("=", 1) for part in shlex.split(gifts.dsn))
+        async with asyncpg.create_pool(
+            host=fields["host"],
+            user=fields["user"],
+            database=fields["dbname"],
+            min_size=1,
+        ) as pool:
+
+            async def rewards_pool():
+                return pool
+
+            monkeypatch.setattr(rewards, "get_rewards_pool", rewards_pool)
+            return await rewards.get_user_daily_cap(ACCOUNT)
+
+    assert asyncio.run(cap()) == 200

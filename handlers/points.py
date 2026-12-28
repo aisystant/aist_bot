@@ -110,6 +110,7 @@ _EVENT_LABELS = {
     "club_solution_accepted": "Решение принято в клубе",
     # Подписка
     "subscription_first_purchased": "Первая подписка",
+    "first_payment_detected": "Подарок за первую подписку",
     # Прочее
     "payment_received": "Оплата получена",
 }
@@ -405,6 +406,7 @@ _RULE_GROUPS = {
     "💳 Прочее": {
         "payment_received",
         "subscription_first_purchased",
+        "first_payment_detected",
     },
 }
 
