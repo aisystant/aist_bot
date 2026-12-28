@@ -7,6 +7,8 @@ libpq key=value syntax. Each test creates and drops its own synthetic database.
 The tested migration is loaded verbatim; only its FDW relations are local tables.
 """
 
+import asyncio
+import importlib.util
 import json
 import os
 import shlex
@@ -16,10 +18,15 @@ import tempfile
 import uuid
 from pathlib import Path
 
+import asyncpg
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-MIGRATION = ROOT / "db/migrations/052_wp5_f80.sql"
+MIGRATIONS = (
+    ROOT / "db/migrations/052_wp5_f80.sql",
+    ROOT / "db/migrations/060_wp5_f80_backfilled_history.sql",
+)
+INSTALLER = ROOT / "db/migrations/060_wp5_f80_backfilled_history.py"
 ACCOUNT = "00000000-0000-0000-0000-000000000001"
 OTHER = "00000000-0000-0000-0000-000000000002"
 OCCURRED = "2026-01-15T12:00:00Z"
@@ -119,6 +126,7 @@ class Database:
         at=CONTRACT_FROM,
         status="active",
         snapshot=None,
+        kind="updated",
     ):
         if snapshot is None:
             snapshot = {
@@ -128,7 +136,7 @@ class Database:
             }
         self.execute(
             "INSERT INTO _foreign_subscription.contract_event VALUES "
-            f"({event_id},{literal(contract_id)},'updated',{literal(at)},{literal(snapshot)});"
+            f"({event_id},{literal(contract_id)},{literal(kind)},{literal(at)},{literal(snapshot)});"
         )
 
     def apply(
@@ -376,11 +384,12 @@ def db(pg_server):
     database = Database(pg_server.psql, pg_server.dsn + f" dbname={name}")
     try:
         database.execute(SCHEMA)
-        migration_sql = MIGRATION.read_text()
-        assert migration_sql.rstrip().endswith(";"), (
-            "Migration must terminate its final SQL statement"
-        )
-        database.execute(migration_sql)
+        for migration in MIGRATIONS:
+            migration_sql = migration.read_text()
+            assert migration_sql.rstrip().endswith(";"), (
+                "Migration must terminate its final SQL statement"
+            )
+            database.execute(migration_sql)
         database.execute(GRANTS)
         yield database
     finally:
@@ -617,6 +626,87 @@ def test_cancelled_contract_uses_historical_lifecycle(db, occurred, eligible):
     assert db.balances() == [{"points": 10 if eligible else 0, "earned_total": 10}]
 
 
+JOURNAL_START = "2026-01-26T06:00:00Z"
+
+
+@pytest.mark.parametrize(
+    "occurred,eligible", [(OCCURRED, True), ("2025-12-31T23:59:59Z", False)]
+)
+@pytest.mark.parametrize("status", ["active", "expired"])
+def test_action_before_backfilled_journal_uses_opening_interval(
+    db, status, occurred, eligible
+):
+    contract_id = db.contract(status=status)
+    db.lifecycle(contract_id, at=JOURNAL_START, status=status, kind="created")
+    db.event(occurred=occurred)
+    db.apply()
+    assert db.balances() == [{"points": 10 if eligible else 0, "earned_total": 10}]
+    evidence = db.applied()[0]["payload_snapshot"]["subscription"]
+    assert evidence["eligible"] is eligible
+    if eligible:
+        assert evidence["source"] == "opening_snapshot"
+
+
+def test_opening_record_wins_over_later_changes_for_earlier_action(db):
+    contract_id = db.contract(status="cancelled")
+    db.lifecycle(contract_id, at=JOURNAL_START, kind="created")
+    db.lifecycle(contract_id, event_id=2, at="2026-01-28T00:00:00Z", status="cancelled")
+    db.event()
+    db.apply()
+    assert db.balances() == [{"points": 10, "earned_total": 10}]
+
+
+@pytest.mark.parametrize(
+    "kind,status",
+    [
+        ("updated", "active"),
+        ("created", "paused"),
+        ("created", "cancelled"),
+        ("created", "pending"),
+    ],
+)
+@pytest.mark.parametrize("start", [CONTRACT_FROM, "2026-01-20T00:00:00Z"])
+def test_unprovable_opening_record_still_refuses_earlier_action(
+    db, kind, status, start
+):
+    contract_id = db.contract(status=status)
+    snapshot = {"valid_from": start, "valid_to": CONTRACT_TO, "status": status}
+    db.lifecycle(contract_id, at=JOURNAL_START, kind=kind, snapshot=snapshot)
+    db.event()
+    db.apply(succeeds=False)
+    assert db.applied() == []
+    assert db.balances() == []
+
+
+@pytest.mark.parametrize(
+    "snapshot",
+    [
+        "null",
+        {"status": "active", "valid_from": CONTRACT_FROM},
+        {"status": "active", "valid_from": "invalid", "valid_to": CONTRACT_TO},
+    ],
+)
+def test_incomplete_opening_record_refuses_earlier_action(db, snapshot):
+    contract_id = db.contract()
+    db.lifecycle(contract_id, at=JOURNAL_START, kind="created", snapshot=snapshot)
+    db.event()
+    db.apply(succeeds=False)
+    assert db.applied() == []
+    assert db.balances() == []
+
+
+def test_opening_record_proves_despite_unprovable_overlap(db):
+    unprovable = db.contract(status="paused")
+    db.lifecycle(unprovable, at=JOURNAL_START, kind="created", status="paused")
+    proven = db.contract()
+    db.lifecycle(proven, event_id=2, at=JOURNAL_START, kind="created")
+    db.event()
+    db.apply()
+    assert db.balances() == [{"points": 10, "earned_total": 10}]
+    evidence = db.applied()[0]["payload_snapshot"]["subscription"]
+    assert evidence["contract_id"] == proven
+
+
 def test_proven_contract_wins_over_ambiguous_overlap(db):
     db.contract(status="cancelled")
     db.contract(status="expired")
@@ -788,3 +878,62 @@ def test_dsn_refuses_network_or_credential_sources(monkeypatch):
             for relative in ("host=. dbname=postgres", "dbname=postgres"):
                 with pytest.raises(ValueError):
                     validate_local_dsn(relative)
+
+
+@pytest.fixture
+def installer():
+    spec = importlib.util.spec_from_file_location("wp5_f80_060", INSTALLER)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture
+def before(db):
+    """The state 060 meets in production: 052 installed, journal backfilled."""
+    db.execute(MIGRATIONS[0].read_text())
+    contract_id = db.contract()
+    db.lifecycle(contract_id, at=JOURNAL_START, kind="created")
+    db.event()
+    return db
+
+
+def install(installer, database, rollback):
+    async def call():
+        fields = dict(part.split("=", 1) for part in shlex.split(database.dsn))
+        conn = await asyncpg.connect(
+            host=fields["host"], user=fields["user"], database=fields["dbname"]
+        )
+        try:
+            await installer.migrate(conn, rollback)
+        finally:
+            await conn.close()
+
+    asyncio.run(call())
+
+
+def test_preflight_accepts_the_deployed_body_and_changes_nothing(installer, before):
+    install(installer, before, None)
+    before.apply(succeeds=False)
+
+
+def test_apply_unblocks_accrual_and_rollback_restores_the_body(
+    installer, before, tmp_path
+):
+    rollback = tmp_path / "rollback.sql"
+    install(installer, before, rollback)
+    before.apply()
+    assert before.balances() == [{"points": 10, "earned_total": 10}]
+    with pytest.raises(RuntimeError, match="already applied"):
+        install(installer, before, tmp_path / "second.sql")
+
+    before.execute(rollback.read_text())
+    before.event(2)
+    before.apply(2, succeeds=False)
+    install(installer, before, None)
+
+
+def test_rollback_file_inside_the_repository_is_refused(installer, before):
+    with pytest.raises(RuntimeError, match="outside the repository"):
+        install(installer, before, ROOT / "rollback.sql")
+    before.apply(succeeds=False)
