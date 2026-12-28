@@ -1112,8 +1112,18 @@ snapshots deny entitlement; missing or malformed history remains unknown.
 Any proven eligible overlapping contract is sufficient. Rule selection,
 limits, streak and `applied_at` still use ingestion time. Both timestamps and
 stage/subscription provenance are saved in `payload_snapshot`.
-History that starts after the action cannot prove the earlier entitlement;
-the helper refuses to substitute today's contract status for missing history.
+When the journal of a contract starts after the action, its opening `created`
+snapshot supplies status and interval (`opening_snapshot`), provided the status
+is `active` or `expired`; any other opening record remains unknown. The contract
+sync began writing the journal on 2026-12-26 and dated the opening records at
+that moment, so without this rule every earlier action of a running subscription
+failed and stalled the rewards queue for all accounts. Contract intervals start
+at midnight, so an action made on the purchase day before the purchase itself is
+eligible, exactly as it was before the journal existed. This rule is installed by
+`060_wp5_f80_backfilled_history.py` (run by the database owner: read-only
+preflight by default, `--apply --rollback <file outside the repository>` to
+replace the function). The helper still never substitutes today's contract
+status for missing history.
 
 The same subscription policy covers the fixed referral amount. Ineligible
 amounts still increase `earned_total`; the function returns zero so the worker
