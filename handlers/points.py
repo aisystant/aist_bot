@@ -11,7 +11,7 @@ WP-327 Phase 2: разделение двух счётчиков, прогрес
 
 import logging
 from datetime import datetime, timezone
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 
 from aiogram import Router, F
 from aiogram.types import (
@@ -179,17 +179,14 @@ def _format_redeemed_compact(rev: dict) -> str:
 
 
 def _format_event_compact(ev: dict) -> str:
-    """Компактная строка начисления баллов. Баллы = raw, всегда > 0."""
+    """One accrual line: the amount actually credited, which is 0 for a zero multiplier or a used-up cap."""
     try:
         label = _event_label(ev["event_type"])
-        base = float(ev.get("base_amount") or 0)
-        dom  = float(ev.get("dom_mult")    or 1)
-        qual = float(ev.get("qual_mult")   or 1)
-        stk  = float(ev.get("streak_mult") or 1)
+        credited = float(Decimal(ev["effective"] or 0).quantize(Decimal("0.1"), ROUND_HALF_UP))
         when = _relative_time(ev.get("applied_at"))
         when_str = f" · <i>{when}</i>" if when else ""
-        raw = round(base * dom * qual * stk, 1)
-        return f"• {label}: <b>+{raw:g}</b>{when_str}"
+        amount = f"+{credited:g}" if credited > 0 else "0"
+        return f"• {label}: <b>{amount}</b>{when_str}"
     except Exception as e:
         logger.warning(f"[/points] _format_event_compact failed: {e}")
         return f"• {ev.get('event_type', '?')}"
