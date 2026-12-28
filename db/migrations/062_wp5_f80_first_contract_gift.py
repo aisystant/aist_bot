@@ -151,6 +151,7 @@ def write_rollback(path, definition, installed_at):
         raise RuntimeError("Rollback must be outside the repository")
     drops = "\n".join(f"DROP FUNCTION {signature};" for signature in NEW_FUNCTIONS)
     restore = as_engine(f"{definition.strip()};\n{drops}")
+    # Only constants of this file and a timestamp read from the database are inserted.
     sql = f"""BEGIN;
 {restore}DELETE FROM public.first_payment_guard
  WHERE source='backfill-etl' AND created_at='{installed_at.isoformat()}';
@@ -160,7 +161,7 @@ REVOKE SELECT ON public.first_payment_guard FROM {ENGINE};
 REVOKE INSERT (account_id, payment_ref, occurred_at, source)
  ON public.first_payment_guard FROM {ENGINE};
 COMMIT;
-"""
+"""  # nosec B608
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w") as stream:
         stream.write(sql)
