@@ -1510,3 +1510,190 @@ def test_points_screen_shows_the_cap_of_the_paying_level(gifts, monkeypatch):
             return await rewards.get_user_daily_cap(ACCOUNT)
 
     assert asyncio.run(cap()) == 200
+
+
+# 063: one completed lesson is credited once.
+LESSON = 6  # effective points of one lesson at Student stage 3
+
+
+@pytest.fixture
+def copies_installer(gifts, monkeypatch):
+    spec = importlib.util.spec_from_file_location(
+        "wp5_063", ROOT / "db/migrations/063_wp5_lesson_copies.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    gifts.execute(
+        "INSERT INTO _foreign_reference.reward_rules SELECT gen_random_uuid(),event_type,"
+        "'points',10,NULL,true,2,1,1,false,'2020-01-01',NULL,NULL"
+        " FROM unnest(ARRAY['lesson_completed','task_submitted']) event_type;"
+    )
+    gifts.profile({"stage": 3})
+    gifts.contract()
+    monkeypatch.setattr(module, "EXPECTED", digest(gifts, module.COMPUTE))
+    return module
+
+
+@pytest.fixture
+def lessons(gifts, copies_installer, tmp_path):
+    install(copies_installer, gifts, tmp_path / "copies-rollback.sql")
+    return gifts
+
+
+def record_lesson(
+    database,
+    event_id,
+    *,
+    owner=ACCOUNT,
+    occurred=OCCURRED,
+    course="7",
+    event_type="lesson_completed",
+):
+    payload = {"lesson_id": event_id} | (
+        {} if course is None else {"course_id": course}
+    )
+    database.execute(
+        "INSERT INTO _foreign_learning.domain_event"
+        "(id,account_id,event_type,external_id,occurred_at,payload) VALUES "
+        f"({event_id},{literal(owner)},{literal(event_type)},'lesson-{event_id}',"
+        f"{literal(occurred)},{literal(payload)});"
+    )
+
+
+def credit_lessons(database, *event_ids, event_type="lesson_completed", owner=ACCOUNT):
+    """Apply in the given order; return {event id: (points, original's id)}."""
+    for event_id in event_ids:
+        database.apply(event_id, event_type=event_type, owner=owner)
+    return {
+        row["event_id"]: (
+            row["effective"],
+            row["payload_snapshot"]["copy_of_event_id"],
+        )
+        for row in database.applied()
+    }
+
+
+def test_copies_were_paid_before_063(gifts, copies_installer):
+    record_lesson(gifts, 1)
+    record_lesson(gifts, 2)
+    for event_id in (1, 2):
+        gifts.apply(event_id, event_type="lesson_completed")
+    assert [row["effective"] for row in gifts.applied()] == [LESSON, LESSON]
+
+
+def test_copies_are_recorded_with_zero_and_replay_changes_nothing(lessons):
+    for event_id in (1, 2, 3):
+        record_lesson(lessons, event_id)
+    expected = {1: (LESSON, None), 2: (0, 1), 3: (0, 1)}
+    assert credit_lessons(lessons, 1, 2, 3) == expected
+    assert credit_lessons(lessons, 3, 2, 1) == expected
+    assert lessons.balances() == [{"points": LESSON, "earned_total": LESSON}]
+
+
+def test_first_record_decides_whatever_the_order_of_crediting(lessons):
+    record_lesson(lessons, 1)
+    record_lesson(lessons, 2)
+    assert credit_lessons(lessons, 2, 1) == {1: (LESSON, None), 2: (0, 1)}
+
+
+def test_first_record_that_gets_its_owner_late_is_a_copy_of_the_credited_one(lessons):
+    record_lesson(lessons, 1, owner=None)
+    record_lesson(lessons, 2)
+    assert credit_lessons(lessons, 2) == {2: (LESSON, None)}
+    lessons.execute(
+        f"UPDATE _foreign_learning.domain_event SET account_id={literal(ACCOUNT)} WHERE id=1;"
+    )
+    assert credit_lessons(lessons, 1) == {1: (0, 2), 2: (LESSON, None)}
+
+
+def test_copy_of_a_lesson_credited_zero_is_not_paid_later(lessons):
+    lessons.execute(
+        "UPDATE _foreign_indicators.calculated_profile SET rcs_current='{\"stage\":1}';"
+    )
+    record_lesson(lessons, 1)
+    assert credit_lessons(lessons, 1) == {1: (0, None)}
+    lessons.execute(
+        "UPDATE _foreign_indicators.calculated_profile SET rcs_current='{\"stage\":3}';"
+    )
+    record_lesson(lessons, 2)
+    assert credit_lessons(lessons, 2) == {1: (0, None), 2: (0, 1)}
+
+
+def test_copies_take_no_place_in_the_daily_limit(lessons):
+    for event_id in (1, 2, 3):
+        record_lesson(lessons, event_id)
+    for event_id, minute in ((4, "05"), (5, "10")):
+        record_lesson(lessons, event_id, occurred=f"2026-01-15T12:{minute}:00Z")
+    record_lesson(lessons, 6)
+    assert credit_lessons(lessons, 1, 2, 3, 4, 5, 6) == {
+        1: (LESSON, None),
+        2: (0, 1),
+        3: (0, 1),
+        4: (LESSON, None),
+        5: (0, None),
+        6: (0, 1),
+    }
+    reached = {
+        row["event_id"]: row["payload_snapshot"]["max_per_day_reached"]
+        for row in lessons.applied()
+    }
+    assert reached == {1: False, 2: False, 3: False, 4: False, 5: True, 6: False}
+
+
+@pytest.mark.parametrize(
+    "difference",
+    [
+        {"occurred": "2026-01-15T12:00:01Z"},
+        {"course": "8"},
+        {"course": None},
+        {"owner": OTHER},
+        {"event_type": "task_submitted"},
+    ],
+)
+def test_other_records_do_not_make_a_lesson_a_copy(lessons, difference):
+    record_lesson(lessons, 1, **difference)
+    record_lesson(lessons, 2)
+    assert credit_lessons(lessons, 2) == {2: (LESSON, None)}
+
+
+def test_lessons_without_a_course_and_other_types_are_paid_as_before(lessons):
+    for event_id in (1, 2):
+        record_lesson(lessons, event_id, course=None)
+    for event_id in (3, 4):
+        record_lesson(lessons, event_id, event_type="task_submitted")
+    # A lesson of the same course and moment must not make the tasks copies.
+    record_lesson(lessons, 0)
+    credit_lessons(lessons, 1, 2)
+    result = credit_lessons(lessons, 3, 4, event_type="task_submitted")
+    assert result == {event_id: (LESSON, None) for event_id in (1, 2, 3, 4)}
+
+
+def test_copies_preflight_changes_nothing_and_rollback_restores(
+    gifts, copies_installer, tmp_path
+):
+    before = digest(gifts, copies_installer.COMPUTE)
+    install(copies_installer, gifts, None)
+    assert digest(gifts, copies_installer.COMPUTE) == before
+    rollback = tmp_path / "new-rollback.sql"
+    install(copies_installer, gifts, rollback)
+    assert digest(gifts, copies_installer.COMPUTE) != before
+    with pytest.raises(RuntimeError, match="already applied"):
+        install(copies_installer, gifts, tmp_path / "second.sql")
+    gifts.execute(rollback.read_text())
+    assert digest(gifts, copies_installer.COMPUTE) == before
+    assert gifts.query(
+        "SELECT has_schema_privilege('rewards_points_engine_owner','public','CREATE') AS can_create"
+    ) == [{"can_create": False}]
+
+
+def test_copies_installer_refuses_unknown_text_and_unreadable_events(
+    gifts, copies_installer, tmp_path
+):
+    with pytest.raises(RuntimeError, match="exactly one"):
+        copies_installer.patch_compute("BEGIN END")
+    gifts.execute(
+        "REVOKE SELECT ON _foreign_learning.domain_event FROM rewards_points_engine_owner;"
+    )
+    with pytest.raises(RuntimeError, match="cannot read the payload"):
+        install(copies_installer, gifts, tmp_path / "new-rollback.sql")
+    assert not (tmp_path / "new-rollback.sql").exists()
