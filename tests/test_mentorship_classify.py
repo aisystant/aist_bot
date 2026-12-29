@@ -39,9 +39,6 @@ class TestComputeAddressedToMentor:
     def test_mentor_author_always_addressed(self):
         assert compute_addressed_to_mentor(_signals(author_is_mentor=True)) is True
 
-    def test_dm_always_addressed(self):
-        assert compute_addressed_to_mentor(_signals(channel_is_dm=True)) is True
-
     def test_reply_to_mentor_addressed(self):
         assert compute_addressed_to_mentor(_signals(reply_to_is_mentor=True)) is True
 

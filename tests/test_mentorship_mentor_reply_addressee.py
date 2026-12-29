@@ -46,12 +46,12 @@ def _reset_counters():
     archive_tap._dropped_counters.update(original)
 
 
-def _event(*, author_tg_id, reply_to_user_id):
+def _event(*, author_tg_id, reply_to_user_id, chat_type="group", mentioned_user_ids=()):
     from engines.mentorship.archive_tap import RawMessageEvent
 
     return RawMessageEvent(
         telegram_chat_id=-1001,
-        chat_type="group",
+        chat_type=chat_type,
         telegram_message_id=1,
         telegram_user_id=author_tg_id,
         text="reply text",
@@ -61,7 +61,7 @@ def _event(*, author_tg_id, reply_to_user_id):
         forward_from_user_id=None,
         message_thread_id=None,
         is_reply=reply_to_user_id is not None,
-        mentioned_user_ids=(),
+        mentioned_user_ids=mentioned_user_ids,
     )
 
 
@@ -84,6 +84,11 @@ def db(monkeypatch):
     monkeypatch.setattr(
         mentorship_queries,
         "lookup_stream_chat",
+        AsyncMock(return_value=StreamChatContext(stream_id="S1", reader_account_id="reader-1")),
+    )
+    monkeypatch.setattr(
+        mentorship_queries,
+        "lookup_participant_stream",
         AsyncMock(return_value=StreamChatContext(stream_id="S1", reader_account_id="reader-1")),
     )
     monkeypatch.setattr(mentorship_queries, "get_stream_reader_role", AsyncMock(side_effect=lambda account_id, _stream: READERS.get(account_id)))
@@ -181,3 +186,43 @@ async def test_participant_author_still_gets_a_row_created_on_first_message(db):
     assert written["participant_id"] == 99
     assert written["author"] == "participant"
     assert written["reader_account_id"] == "reader-1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mentioned_user_ids", [(), (MENTOR_TG_ID,)], ids=["plain", "mentions-mentor"])
+async def test_private_message_to_the_bot_is_archived_but_not_addressed_to_the_mentor(db, mentioned_user_ids):
+    """WP-578 (pilot decision 2026-12-29): the bot keeps the private chat, but notes to
+    oneself and questions to the AI must not count as messages to the mentor."""
+    import engines.mentorship.archive_tap as archive_tap
+
+    await archive_tap._process_one(
+        _event(
+            author_tg_id=PARTICIPANT_TG_ID,
+            reply_to_user_id=None,
+            chat_type="private",
+            mentioned_user_ids=mentioned_user_ids,
+        )
+    )
+
+    db.write.assert_awaited_once()
+    written = db.write.await_args.kwargs
+    assert written["channel"] == "dm"
+    assert written["author"] == "participant"
+    assert written["text"] == "reply text"
+    assert written["addressed_to_mentor"] is False
+    db.consent.assert_awaited_once_with("participant-account", "mentor_archive_dm")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "signal",
+    [{"reply_to_user_id": MENTOR_TG_ID}, {"reply_to_user_id": None, "mentioned_user_ids": (MENTOR_TG_ID,)}],
+    ids=["reply", "mention"],
+)
+async def test_group_message_to_the_mentor_stays_addressed(db, signal):
+    import engines.mentorship.archive_tap as archive_tap
+
+    await archive_tap._process_one(_event(author_tg_id=PARTICIPANT_TG_ID, **signal))
+
+    db.write.assert_awaited_once()
+    assert db.write.await_args.kwargs["addressed_to_mentor"] is True
