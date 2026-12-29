@@ -1222,3 +1222,20 @@ the preflight reads a contract as the engine and refuses without it. It adds:
 
 The gift counts towards the daily total, as the referral bonus does, so on that
 day it uses up part of the daily cap for other actions.
+
+### Copies of a completed lesson (migration 063)
+
+The learning platform stores one completion under the lesson number of every
+version of the course: same account, course and `occurred_at`, different
+`external_id`. `063_wp5_lesson_copies.py` (manual, same command-line options as
+061, only `REWARDS_URL`) makes the calculation credit it once. A
+`lesson_completed` event is a copy when such a sibling has a smaller id, even one
+credited zero, or has already been credited. A copy is recorded with zero, names
+the sibling in `payload_snapshot.copy_of_event_id` and takes no place in the daily
+limit of lessons. Earlier credits are not changed; other event types and lessons
+without `course_id` are credited as before.
+
+A copy processed before its first record is still zero: the lesson is paid when the
+first record is processed, so one stuck in the dead-letter queue must be replayed.
+The check relies on the worker's READ COMMITTED transactions and the account lock.
+After a rollback the recorded copies stay zero and count towards that day's limit.
