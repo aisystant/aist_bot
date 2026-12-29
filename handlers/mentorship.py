@@ -4,10 +4,10 @@
 
 /mentor_stream <STREAM_ID> — группа: наставник/пилот регистрирует эту группу
     за потоком (S1/S2/…). Идемпотентно, аудируемо (stream_chat).
-/mentor_consent — личка: участник даёт или отзывает согласие на сохранение
+/mentor_consent — личка: участник отключает или снова включает сохранение
     переписки (оба scope сразу, одной кнопкой — Р7, DRR-f2 §5).
 /mentor_invite — группа, ответом на сообщение участника: наставник/пилот
-    просит бота лично написать этому участнику запрос согласия в личку
+    просит бота лично написать этому участнику уведомление о сохранении
     (та же кнопка, что у /mentor_consent) — WP-578, обнаружение согласия,
     способ 2 из 3 (решение пилота 17.09, способ 3 — встроить в онбординг —
     не делаем в этом проходе).
@@ -54,10 +54,7 @@
     он начинает перехватывать голый текст, который раньше уходил в общий
     fallback без ответа.
 
-Известное сужение MVP: deep-link из дисклеймера группы (t.me/<bot>?start=…)
-не реализован в этом проходе — `/start` уже занят онбордингом
-(handlers/onboarding.py), которого мы намеренно не трогаем в объёме Ф2.
-Периодическое сообщение в группе (способ 1 из 3) — core/scheduler.py.
+Бот не пишет в группу о сохранении переписки (решение пилота 29.12.2026).
 
 Разбор решения: DS-my-strategy/inbox/WP-578/DRR-f2-telegram-bridge.md
 """
@@ -75,7 +72,7 @@ from aiogram.filters import Command, CommandObject
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from clients.mentorship_service import MentorshipServiceError, mentorship_service
-from db.queries.consent import set_consent_grant
+from db.queries.consent import set_consent_grant, set_mentor_archive_consent
 from db.queries.mentorship import (
     get_stream_reader_role,
     list_reader_streams,
@@ -88,8 +85,6 @@ from helpers.dual_write import resolve_ory_id_from_chat
 logger = logging.getLogger(__name__)
 
 mentorship_router = Router(name="mentorship")
-
-_CONSENT_SCOPES = ("mentor_archive_dm", "mentor_archive_group")
 
 _REGISTER_RESULT_TEXT = {
     "registered": "✅ Группа зарегистрирована за потоком {stream}.",
@@ -187,14 +182,13 @@ async def cmd_mentor_stream(message: Message, command: CommandObject) -> None:
     await message.reply(text)
 
 
-# Общий текст запроса согласия — три поверхности показа: сама команда
-# (cmd_mentor_consent), личное приглашение по инициативе наставника
-# (cmd_mentor_invite) и периодическое сообщение в группе
-# (core/scheduler.py:_send_mentorship_disclaimer). Одна формулировка, не три
-# рассинхронизирующихся копии (P2).
+# Shared by /mentor_consent and /mentor_invite. The bot posts nothing to the group
+# about it (pilot decision 29.12.2026).
 CONSENT_PROMPT_TEXT = (
-    "Наставник вашего потока сохраняет переписку (группу и личные сообщения боту), "
-    "чтобы быстро отвечать с учётом истории. Согласны?"
+    "Бот сохраняет сообщения участников в группе потока, чтобы наставник отвечал с учётом истории. "
+    "Участие в группе означает согласие на это. Личные сообщения боту тоже сохраняются, "
+    "но наставнику не показываются. Если вы против, нажмите «Не сохранять мой текст».\n\n"
+    "Подробнее: https://system-school.ru/chat-analyst#mimBot"
 )
 
 
@@ -202,8 +196,8 @@ def consent_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
-                InlineKeyboardButton(text="✅ Да, согласен", callback_data="mentor_consent:accept"),
-                InlineKeyboardButton(text="Отозвать", callback_data="mentor_consent:revoke"),
+                InlineKeyboardButton(text="Не сохранять мой текст", callback_data="mentor_consent:revoke"),
+                InlineKeyboardButton(text="Снова сохранять", callback_data="mentor_consent:accept"),
             ]
         ]
     )
@@ -214,12 +208,10 @@ async def cmd_mentor_consent(message: Message) -> None:
     await message.answer(CONSENT_PROMPT_TEXT, reply_markup=consent_keyboard())
 
 
-# Отдельная область согласия для уже написанного раньше (WP-578 Ф11, импорт
-# истории из экспорта Telegram Desktop). НЕ добавлена в _CONSENT_SCOPES/
-# consent_keyboard() выше: то согласие смотрит в будущее (что собирать
-# дальше), это — в прошлое (что уже написано), одной кнопкой их путать
-# нельзя (peer-сессия 23.09, инвариант таблицы consent_grant — "Retroactive
-# expansion запрещена", neon-migrations/mvp/229-wp316-consent-grant.sql:29).
+# A separate consent for messages written earlier (WP-578 F11, import from a Telegram
+# Desktop export). Not in MENTOR_ARCHIVE_SCOPES or consent_keyboard(): those look
+# forward, this one looks back, and consent_grant forbids retroactive expansion
+# (neon-migrations/mvp/229-wp316-consent-grant.sql:29).
 _HISTORY_CONSENT_SCOPE = "mentor_archive_history"
 
 HISTORY_CONSENT_PROMPT_TEXT = (
@@ -320,14 +312,20 @@ async def cb_mentor_consent(callback: CallbackQuery) -> None:
         return
 
     grant = callback.data == "mentor_consent:accept"
-    for scope in _CONSENT_SCOPES:
-        await set_consent_grant(account_id, scope, granted=grant)
+    try:
+        await set_mentor_archive_consent(account_id, granted=grant)
+    except Exception as exc:  # noqa: BLE001 - the participant must learn that the choice was not saved
+        logger.error("[Mentorship] consent write failed: %s", type(exc).__name__)
+        await callback.answer("Не удалось записать ваш выбор. Нажмите кнопку ещё раз позже.", show_alert=True)
+        return
 
-    text = "✅ Согласие зафиксировано." if grant else "Согласие отозвано — новая переписка сохраняться не будет."
-    # Не редактируем callback.message: в группе кнопка общая для всех
-    # участников потока (дисклеймер, DRR-f2 §5) — edit_text снял бы клавиатуру
-    # для всех после первого клика, хотя согласие пишется per-account_id и
-    # каждый должен иметь возможность кликнуть сам (найдено пир-сессией 24.09).
+    text = (
+        "✅ Текст ваших новых сообщений сохраняется."
+        if grant
+        else "Готово: текст ваших новых сообщений сохраняться не будет, останутся только время и автор."
+    )
+    # Never edit callback.message: older notices in groups are shared by the whole
+    # stream, and edit_text would remove the keyboard for everyone after one click.
     await callback.answer(text, show_alert=True)
     logger.info("[Mentorship] consent %s account=%s", "granted" if grant else "revoked", account_id)
 

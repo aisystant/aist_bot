@@ -29,7 +29,7 @@ wp: WP-578 Ф11
 | Вид | Вспомогательная (B) — команда → две инлайн-кнопки → подтверждение, без FSM |
 | Файлы | [`handlers/mentorship.py`](../../../handlers/mentorship.py) (`cmd_mentor_consent_history`, `cb_mentor_consent_history`), [`db/queries/consent.py`](../../../db/queries/consent.py) (переиспользован `set_consent_grant`, не новый writer) |
 | БД | Neon `learning.consent_grant` — новая scope-строка `mentor_archive_history`, тот же принцип, что у `mentor_archive_dm`/`mentor_archive_group` (обычное текстовое значение, `scope TEXT` без `CHECK`/enum — новая DDL-миграция не нужна) |
-| Важно | Не расширяет `_CONSENT_SCOPES`/`/mentor_consent` — сознательно отдельная команда, отдельный callback-namespace (`mentor_consent_history:accept`/`:revoke`), чтобы не смешать согласие на будущее и на прошлое в одном клике |
+| Важно | Не расширяет `MENTOR_ARCHIVE_SCOPES`/`/mentor_consent` — сознательно отдельная команда, отдельный callback-namespace (`mentor_consent_history:accept`/`:revoke`), чтобы не смешать согласие на будущее и на прошлое в одном клике |
 
 ## 2. Flow
 

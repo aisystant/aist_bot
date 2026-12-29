@@ -41,8 +41,8 @@ async def test_consent_accept_does_not_edit_shared_message(monkeypatch):
     import handlers.mentorship as mentorship
 
     monkeypatch.setattr(mentorship, "resolve_ory_id_from_chat", AsyncMock(return_value="account-1"))
-    set_consent_grant = AsyncMock()
-    monkeypatch.setattr(mentorship, "set_consent_grant", set_consent_grant)
+    set_consent = AsyncMock()
+    monkeypatch.setattr(mentorship, "set_mentor_archive_consent", set_consent)
 
     callback = _make_callback(data="mentor_consent:accept")
 
@@ -51,9 +51,9 @@ async def test_consent_accept_does_not_edit_shared_message(monkeypatch):
     callback.message.edit_text.assert_not_called()
     callback.answer.assert_awaited_once()
     args, kwargs = callback.answer.await_args
-    assert "зафиксировано" in args[0]
+    assert "сохраняется" in args[0]
     assert kwargs.get("show_alert") is True
-    assert set_consent_grant.await_count == len(mentorship._CONSENT_SCOPES)
+    set_consent.assert_awaited_once_with("account-1", granted=True)
 
 
 @pytest.mark.asyncio
@@ -61,7 +61,8 @@ async def test_consent_revoke_does_not_edit_shared_message(monkeypatch):
     import handlers.mentorship as mentorship
 
     monkeypatch.setattr(mentorship, "resolve_ory_id_from_chat", AsyncMock(return_value="account-1"))
-    monkeypatch.setattr(mentorship, "set_consent_grant", AsyncMock())
+    set_consent = AsyncMock()
+    monkeypatch.setattr(mentorship, "set_mentor_archive_consent", set_consent)
 
     callback = _make_callback(data="mentor_consent:revoke")
 
@@ -69,8 +70,9 @@ async def test_consent_revoke_does_not_edit_shared_message(monkeypatch):
 
     callback.message.edit_text.assert_not_called()
     args, kwargs = callback.answer.await_args
-    assert "отозвано" in args[0]
+    assert "сохраняться не будет" in args[0]
     assert kwargs.get("show_alert") is True
+    set_consent.assert_awaited_once_with("account-1", granted=False)
 
 
 @pytest.mark.asyncio
@@ -85,8 +87,8 @@ async def test_consent_second_click_from_different_account_still_recorded(monkey
         "resolve_ory_id_from_chat",
         AsyncMock(side_effect=["account-1", "account-2"]),
     )
-    set_consent_grant = AsyncMock()
-    monkeypatch.setattr(mentorship, "set_consent_grant", set_consent_grant)
+    set_consent = AsyncMock()
+    monkeypatch.setattr(mentorship, "set_mentor_archive_consent", set_consent)
 
     shared_message = MagicMock()
     shared_message.edit_text = AsyncMock()
@@ -102,4 +104,19 @@ async def test_consent_second_click_from_different_account_still_recorded(monkey
     shared_message.edit_text.assert_not_called()
     first_click.answer.assert_awaited_once()
     second_click.answer.assert_awaited_once()
-    assert set_consent_grant.await_count == 2 * len(mentorship._CONSENT_SCOPES)
+    assert [call.args for call in set_consent.await_args_list] == [("account-1",), ("account-2",)]
+
+
+@pytest.mark.asyncio
+async def test_failed_write_is_reported_and_never_confirmed(monkeypatch):
+    import handlers.mentorship as mentorship
+
+    monkeypatch.setattr(mentorship, "resolve_ory_id_from_chat", AsyncMock(return_value="account-1"))
+    monkeypatch.setattr(mentorship, "set_mentor_archive_consent", AsyncMock(side_effect=OSError("db down")))
+
+    callback = _make_callback(data="mentor_consent:revoke")
+
+    await mentorship.cb_mentor_consent(callback)
+
+    callback.answer.assert_awaited_once()
+    assert "Не удалось записать" in callback.answer.await_args.args[0]
