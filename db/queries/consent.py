@@ -461,6 +461,113 @@ async def _stream_view_reader_ready(conn) -> bool:
     ))
 
 
+async def _write_default_on_grant(conn, account_id: str, scope: str, granted: bool) -> None:
+    """Write a scope that is on by default: no rows = on, rows with none active = refused.
+
+    A refusal always leaves a row, otherwise "no rows" would read as consent. An
+    accept keeps an active grant of any version (a bulk grant has its own one): the
+    table allows one active row per account and scope.
+    """
+    if granted:
+        await conn.execute(
+            """
+            INSERT INTO learning.consent_grant (
+                account_id, scope, granted, consent_version, granted_at, interface
+            )
+            SELECT $1::uuid, $2, true, $3, NOW(), 'bot'
+            WHERE NOT EXISTS (
+                SELECT 1 FROM learning.consent_grant
+                WHERE account_id = $1::uuid AND scope = $2 AND granted AND revoked_at IS NULL
+            )
+            ON CONFLICT (account_id, scope, consent_version) DO UPDATE
+                SET granted = true,
+                    revoked_at = NULL,
+                    granted_at = NOW()
+            """,
+            account_id,
+            scope,
+            MENTOR_CONSENT_VERSION,
+        )
+        return
+    await conn.execute(
+        """
+        UPDATE learning.consent_grant
+        SET granted = false, revoked_at = NOW()
+        WHERE account_id = $1::uuid AND scope = $2 AND revoked_at IS NULL
+        """,
+        account_id,
+        scope,
+    )
+    await conn.execute(
+        """
+        INSERT INTO learning.consent_grant (
+            account_id, scope, granted, consent_version, revoked_at, interface
+        ) VALUES ($1::uuid, $2, false, $3, NOW(), 'bot')
+        ON CONFLICT (account_id, scope, consent_version) DO NOTHING
+        """,
+        account_id,
+        scope,
+        MENTOR_CONSENT_VERSION,
+    )
+
+
+# WP-578 F33 (pilot decisions 21.11, 27.09 and 29.12.2026): taking part in the stream
+# group is the consent to keep the messages for the mentor; only a refusal stops it.
+MENTOR_ARCHIVE_SCOPES = ("mentor_archive_dm", "mentor_archive_group")
+_FULL_REVOKE_TRACE_SCOPES = ("data_analysis", "stage_evaluation", "activity_tracking")
+
+
+async def is_mentor_archive_refused(account_id: str, scope: str) -> bool:
+    """True when the participant refused to have the text of this scope kept.
+
+    The scope's own rows decide. Without them a full /consent revoke counts as a
+    refusal: it leaves opt_in=false with an empty scope in tracking_consent (an
+    opt-out of activity tracking keeps its scope and does not concern the archive).
+    Before 11.11.2026 a full revoke deleted that row, so with no row the revoked
+    base grants are the only trace left.
+    """
+    from db.connection import get_learning_pool
+    pool = await get_learning_pool()
+    async with pool.acquire() as conn:
+        granted = await conn.fetchval(
+            """
+            SELECT bool_or(granted AND revoked_at IS NULL)
+            FROM learning.consent_grant
+            WHERE account_id = $1::uuid AND scope = $2
+            """,
+            account_id,
+            scope,
+        )
+        base_granted = await conn.fetchval(
+            """
+            SELECT bool_or(granted AND revoked_at IS NULL)
+            FROM learning.consent_grant
+            WHERE account_id = $1::uuid AND scope = ANY($2::text[])
+            """,
+            account_id,
+            list(_FULL_REVOKE_TRACE_SCOPES),
+        )
+    if granted is not None:
+        return not granted
+    tracking = await _get_tracking_consent(account_id)
+    if tracking is not None:
+        return not tracking["opt_in"] and not tracking["scope"]
+    return base_granted is False
+
+
+async def set_mentor_archive_consent(account_id: str, granted: bool) -> None:
+    """Keep or stop keeping the participant's texts, group and DM in one transaction."""
+    from db.connection import get_learning_pool
+    pool = await get_learning_pool()
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            for scope in MENTOR_ARCHIVE_SCOPES:
+                await _write_default_on_grant(conn, account_id, scope, granted)
+    for scope in MENTOR_ARCHIVE_SCOPES:
+        logger.info("[consent_grant] set scope=%s granted=%s", scope, granted)
+        _post_consent_event(account_id, scope, granted, MENTOR_CONSENT_VERSION)
+
+
 async def set_mentor_stream_view(account_id: str, shown: bool) -> None:
     """Показывать (shown=True) или не показывать наставнику потока данные участника.
 
@@ -474,42 +581,7 @@ async def set_mentor_stream_view(account_id: str, shown: bool) -> None:
             # The probe answers for the same transaction the write lands in; raising rolls it back.
             if not shown and not await _stream_view_reader_ready(conn):
                 raise StreamViewNotEnabled()
-            if shown:
-                await conn.execute(
-                    """
-                    INSERT INTO learning.consent_grant (
-                        account_id, scope, granted, consent_version, granted_at, interface
-                    ) VALUES ($1::uuid, $2, true, $3, NOW(), 'bot')
-                    ON CONFLICT (account_id, scope, consent_version) DO UPDATE
-                        SET granted = true,
-                            revoked_at = NULL,
-                            granted_at = NOW()
-                    """,
-                    account_id,
-                    MENTOR_STREAM_VIEW_SCOPE,
-                    MENTOR_CONSENT_VERSION,
-                )
-            else:
-                await conn.execute(
-                    """
-                    UPDATE learning.consent_grant
-                    SET granted = false, revoked_at = NOW()
-                    WHERE account_id = $1::uuid AND scope = $2 AND revoked_at IS NULL
-                    """,
-                    account_id,
-                    MENTOR_STREAM_VIEW_SCOPE,
-                )
-                await conn.execute(
-                    """
-                    INSERT INTO learning.consent_grant (
-                        account_id, scope, granted, consent_version, revoked_at, interface
-                    ) VALUES ($1::uuid, $2, false, $3, NOW(), 'bot')
-                    ON CONFLICT (account_id, scope, consent_version) DO NOTHING
-                    """,
-                    account_id,
-                    MENTOR_STREAM_VIEW_SCOPE,
-                    MENTOR_CONSENT_VERSION,
-                )
+            await _write_default_on_grant(conn, account_id, MENTOR_STREAM_VIEW_SCOPE, shown)
     logger.info("[consent_grant] set scope=%s granted=%s", MENTOR_STREAM_VIEW_SCOPE, shown)
     _post_consent_event(account_id, MENTOR_STREAM_VIEW_SCOPE, shown, MENTOR_CONSENT_VERSION)
 

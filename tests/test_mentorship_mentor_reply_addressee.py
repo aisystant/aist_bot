@@ -77,7 +77,7 @@ def db(monkeypatch):
         find = AsyncMock(return_value=None)
         create = AsyncMock(return_value=99)
         write = AsyncMock()
-        consent = AsyncMock(return_value=True)
+        refused = AsyncMock(return_value=False)
         related = AsyncMock(return_value=None)
 
     monkeypatch.setattr(archive_tap, "resolve_ory_id_from_chat", AsyncMock(side_effect=ACCOUNTS.get))
@@ -95,7 +95,7 @@ def db(monkeypatch):
     monkeypatch.setattr(mentorship_queries, "find_participant_id", Fakes.find)
     monkeypatch.setattr(mentorship_queries, "get_or_create_participant", Fakes.create)
     monkeypatch.setattr(mentorship_queries, "write_archive_entry", Fakes.write)
-    monkeypatch.setattr(consent_queries, "get_consent_grant", Fakes.consent)
+    monkeypatch.setattr(consent_queries, "is_mentor_archive_refused", Fakes.refused)
     # the lookup itself is covered by test_mentorship_resolve_related.py; here only its call seam
     monkeypatch.setattr(archive_tap, "_resolve_related_participant", Fakes.related)
     return Fakes
@@ -118,7 +118,7 @@ async def test_mentor_reply_to_existing_participant_is_archived_under_found_row(
     assert written["reader_account_id"] == "mentor-account"
     assert archive_tap.queue_stats()["skipped_recipient_not_participant"] == 0
     # the consent that gates text storage is the addressee's, not the mentor's
-    db.consent.assert_awaited_once_with("participant-account", "mentor_archive_group")
+    db.refused.assert_awaited_once_with("participant-account", "mentor_archive_group")
     assert written["text"] == "reply text"
     # reply_to / forward_from links keep resolving under the mentor's RLS context,
     # excluding the addressee (they are the row's own participant)
@@ -210,7 +210,7 @@ async def test_private_message_to_the_bot_is_archived_but_not_addressed_to_the_m
     assert written["author"] == "participant"
     assert written["text"] == "reply text"
     assert written["addressed_to_mentor"] is False
-    db.consent.assert_awaited_once_with("participant-account", "mentor_archive_dm")
+    db.refused.assert_awaited_once_with("participant-account", "mentor_archive_dm")
 
 
 @pytest.mark.asyncio
@@ -226,3 +226,18 @@ async def test_group_message_to_the_mentor_stays_addressed(db, signal):
 
     db.write.assert_awaited_once()
     assert db.write.await_args.kwargs["addressed_to_mentor"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refused", [False, True])
+async def test_group_text_is_kept_unless_the_participant_refused(db, refused):
+    """Group participation is the consent (WP-578 F33); a refusal keeps the event, not the text."""
+    import engines.mentorship.archive_tap as archive_tap
+
+    db.refused.return_value = refused
+
+    await archive_tap._process_one(_event(author_tg_id=PARTICIPANT_TG_ID, reply_to_user_id=None))
+
+    written = db.write.await_args.kwargs
+    assert written["text"] == (None if refused else "reply text")
+    assert written["consent_at_write"] is not refused

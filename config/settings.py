@@ -111,7 +111,6 @@ HEALTH_URL = os.getenv("HEALTH_URL") or os.getenv("DATABASE_URL")
 # отдаёт None, engines/mentorship при этом молча отключается с WARN — на
 # проде переменной не будет до промоции из neon-migrations/sandbox/.
 MENTORSHIP_URL = os.getenv("MENTORSHIP_URL")
-MENTORSHIP_DISCLAIMER_DAYS = int(os.getenv("MENTORSHIP_DISCLAIMER_DAYS", "14"))
 
 # WP-253 Пробел C: OAuth-токены интеграций (GitHub, etc.) — Neon secrets БД.
 # DP.ARCH.004 §B7.3.1: secrets ∩ PII → pgcrypto column-level + RLS.

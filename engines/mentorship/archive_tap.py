@@ -285,7 +285,7 @@ async def _process_topic_created(event: TopicCreatedEvent) -> None:
 async def _process_one(event: RawMessageEvent) -> None:
     """Полная классификация + запись одного снимка переписки. DB-и-только-DB
     — здесь, не в middleware."""
-    from db.queries.consent import get_consent_grant
+    from db.queries.consent import is_mentor_archive_refused
     from db.queries.mentorship import (
         find_participant_id,
         get_or_create_participant,
@@ -332,7 +332,8 @@ async def _process_one(event: RawMessageEvent) -> None:
         participant_id = await get_or_create_participant(reader_account_id, ctx.stream_id, participant_account_id)
 
     consent_scope = "mentor_archive_dm" if channel == "dm" else "mentor_archive_group"
-    consent_granted = await get_consent_grant(participant_account_id, consent_scope)
+    # Group participation is the consent; only a recorded refusal drops the text.
+    consent_granted = not await is_mentor_archive_refused(participant_account_id, consent_scope)
 
     reply_to_participant_id = await _resolve_related_participant(
         event.reply_to_user_id,
@@ -379,7 +380,7 @@ async def _process_one(event: RawMessageEvent) -> None:
         status="sent",
         telegram_chat_id=event.telegram_chat_id,
         telegram_message_id=event.telegram_message_id,
-        consent_at_write=bool(consent_granted),
+        consent_at_write=consent_granted,
         message_at=event.message_at,
         addressed_to_mentor=addressed,
         reply_to_participant_id=reply_to_participant_id,
