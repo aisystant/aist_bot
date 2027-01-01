@@ -62,7 +62,7 @@ class _Recorder:
 
     async def enqueue(self, chat_id, klass, content_spec, **kwargs):
         self.calls.append({"chat_id": chat_id, "klass": klass,
-                           "text": content_spec["text"], **kwargs})
+                           "text": content_spec["text"], "nc_kind": content_spec.get("nc_kind"), **kwargs})
         return {"notification_id": 1, "status": "queued"}
 
 
@@ -106,6 +106,7 @@ async def test_job_sends_nothing_to_participants_without_nightly_batch(monkeypat
     await scheduler._send_marathon_nudges()
     assert [c["chat_id"] for c in rec.calls] == [999]          # one ops line only
     assert rec.calls[0]["dedup_key"] == "checkin-nudge-batch-missing:2026-11-09"
+    assert rec.calls[0]["nc_kind"] is None  # a participant's switch never silences the ops line
 
 
 @pytest.mark.asyncio
@@ -118,6 +119,7 @@ async def test_job_sends_stage1_with_episode_key(monkeypatch):
     assert rec.calls[0]["journal_key"] == "marathon_nudge:42:2026-11-09:1"
     assert rec.calls[0]["journal_type"] == "marathon_nudge"
     assert "Небольшая пауза" in rec.calls[0]["text"]
+    assert rec.calls[0]["nc_kind"] == "marathon_reminders"
 
 
 @pytest.mark.asyncio

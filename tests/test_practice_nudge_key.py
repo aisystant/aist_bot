@@ -31,6 +31,7 @@ async def test_key_contains_lesson_date_and_slot():
     kwargs = enqueue.await_args.kwargs
     assert kwargs["journal_key"] == "marathon_practice_nudge:555:7:2026-11-16:30m"
     assert kwargs["dedup_key"] == kwargs["journal_key"]
+    assert enqueue.await_args.args[2]["nc_kind"] == "marathon_reminders"
 
 
 @pytest.mark.asyncio

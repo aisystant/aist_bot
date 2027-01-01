@@ -441,3 +441,9 @@ async def test_an_unchanged_screen_is_not_an_error_but_other_telegram_refusals_a
     broken = TelegramBadRequest(method=MagicMock(), message="Bad Request: chat not found")
     with pytest.raises(TelegramBadRequest):
         await _press("upd_nc:0:digest", edit_error=broken)
+
+
+def test_marathon_reminders_do_not_claim_to_be_stopped_by_the_general_nudge_switch():
+    hint = t("settings.notifications_nudges_off", "ru")
+    assert hint in screen.card_text("ru", _kind("practice_rhythm"), nudges_off=True)
+    assert hint not in screen.card_text("ru", _kind("marathon_reminders"), nudges_off=True)

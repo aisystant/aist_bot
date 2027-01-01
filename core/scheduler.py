@@ -872,6 +872,7 @@ async def _send_marathon_nudges():
     line goes to the developer channel per day.
     """
     from core.checkin_nudge import STAGE_TEXTS, due_stage, journal_key
+    from core.nc_preferences import MARATHON_REMINDERS
     from core.notification_service import enqueue, CLASS_CAPPED, CLASS_OPS_ALERT
     from db.queries.marathon_newcomer import get_checkin_episodes, was_activity_batch_done
     from db.queries.notifications import was_notification_sent
@@ -910,7 +911,8 @@ async def _send_marathon_nudges():
         key = journal_key(chat_id, start, stage)
         try:
             res = await enqueue(
-                chat_id, CLASS_CAPPED, {"text": STAGE_TEXTS[stage], "format": "markdown"},
+                chat_id, CLASS_CAPPED,
+                {"text": STAGE_TEXTS[stage], "format": "markdown", "nc_kind": MARATHON_REMINDERS},
                 dedup_key=key, journal_key=key, journal_type="marathon_nudge",
             )
         except Exception as e:
@@ -975,6 +977,7 @@ async def _send_practice_nudges():
 
     Условия отправки: урок доставлен сегодня, практика не открыта, чек-ин не сделан.
     """
+    from core.nc_preferences import MARATHON_REMINDERS
     from core.notification_service import enqueue, CLASS_CAPPED
     from db.queries.marathon_newcomer import get_users_for_practice_nudge
 
@@ -1019,6 +1022,7 @@ async def _send_practice_nudges():
                         "label": "✏️ Перейти к практике",
                         "action": f"marathon_practice:{day}",
                     }],
+                    "nc_kind": MARATHON_REMINDERS,
                 },
                 dedup_key=nudge_key, journal_key=nudge_key,
                 journal_type='marathon_practice_nudge',
@@ -1800,6 +1804,7 @@ async def send_reminder(chat_id: int, reminder_type: str) -> Optional[dict]:
     Returns None when nothing is due (new marathon engine, lesson already taken,
     marathon not started). An optional nudge: class capped, under the daily cap.
     """
+    from core.nc_preferences import MARATHON_REMINDERS
     from core.notification_service import CLASS_CAPPED
     from core.topics import get_marathon_day, get_display_day
 
@@ -1843,6 +1848,7 @@ async def send_reminder(chat_id: int, reminder_type: str) -> Optional[dict]:
         {"text": text, "format": "markdown",
          "actions": [{"label": f"📚 {t('buttons.get_lesson', lang)}",
                       "action": "marathon_get_lesson"}],
+         "nc_kind": MARATHON_REMINDERS,
          "meta": {"reminder_type": reminder_type, "marathon_day": marathon_day}},
     )
 

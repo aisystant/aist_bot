@@ -1319,6 +1319,10 @@ settings:
     ru: "Начало работы"
     en: "First steps"
 
+  notification_name_marathon_reminders:
+    ru: "Напоминания марафона"
+    en: "Marathon reminders"
+
   notification_name_subscription_renewal_reminder:
     ru: "Продление"
     en: "Renewal"
@@ -6972,4 +6976,8 @@ notification_center:
     onboarding_lifecycle:
       ru: "Начало работы"
       en: "First steps"
+      description: "Название вида уведомлений, как в каталоге Центра уведомлений"
+    marathon_reminders:
+      ru: "Напоминания марафона"
+      en: "Marathon reminders"
       description: "Название вида уведомлений, как в каталоге Центра уведомлений"

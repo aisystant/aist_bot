@@ -48,3 +48,18 @@ async def test_reminder_flows_through_for_legacy_user():
     mock_gate.assert_awaited_once()
     mock_topics.assert_called_once()       # legacy-пользователь прошёл гейт
     mock_enqueue.assert_not_called()       # но остановлен на «topics_today > 0»
+
+
+@pytest.mark.asyncio
+async def test_lesson_reminder_names_the_kind_of_its_switch():
+    with patch("core.scheduler.get_intern", new=AsyncMock(return_value={"language": "ru"})), \
+         patch("core.scheduler.get_topics_today", return_value=0), \
+         patch("core.topics.get_marathon_day", return_value=3), \
+         patch("core.topics.get_display_day", return_value=3), \
+         patch("core.scheduler._enqueue_reminder", new=AsyncMock()) as mock_enqueue, \
+         patch("db.queries.marathon_newcomer.is_on_newcomer_marathon",
+               new=AsyncMock(return_value=False)):
+        await send_reminder(12345, "+1h")
+
+    spec = next(arg for arg in mock_enqueue.await_args.args if isinstance(arg, dict))
+    assert spec["nc_kind"] == "marathon_reminders"

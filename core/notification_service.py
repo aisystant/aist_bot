@@ -135,10 +135,12 @@ async def enqueue(
 
     dedup_hours overrides the class window for senders with a calendar-day key.
     content_spec.expires_at (ISO timestamp with zone) suppresses outdated queued messages.
+    content_spec.nc_kind: the person's switch of this kind in the Notification Center is checked
+    here and again right before sending.
 
     Returns: {"notification_id": int|None, "status": "queued"|"suppressed", "reason"?: str}
     Suppression reasons: already-sent (journal_key in the delivery journal),
-    opt-out, blocked, duplicate, cap-exceeded.
+    kind_disabled, opt-out, blocked, duplicate, cap-exceeded.
     """
     policy = CLASS_POLICY.get(klass)
     if policy is None:
@@ -180,6 +182,15 @@ async def enqueue(
                 "[Delivery] journal skip chat=%s class=%s key=%s", chat_id, klass, journal_key
             )
             return {"notification_id": None, "status": "suppressed", "reason": "already-sent"}
+
+    # Same reason for no row here: a sender may offer the message again on every tick.
+    nc_kind = content_spec.get("nc_kind")
+    if nc_kind:
+        from core.nc_preferences import SUPPRESS, decide_or_allow
+
+        if await decide_or_allow(chat_id, nc_kind) == SUPPRESS:
+            logger.info("[Delivery] kind_disabled at enqueue chat=%s kind=%s", chat_id, nc_kind)
+            return {"notification_id": None, "status": "suppressed", "reason": "kind_disabled"}
 
     pool = await get_pool()
     async with pool.acquire() as conn:
