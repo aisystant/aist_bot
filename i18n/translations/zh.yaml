@@ -1219,6 +1219,7 @@ training:
 notification_center:
   mute_kind: "🔕 不再发送此类"
   mute_kind_done: "好的，不再发送：「{title}」。可在通知设置中重新开启。"
+  mute_kind_done_unlinked: "好的，不再发送：「{title}」。绑定 Aisystant 账户后可重新开启：/link"
   mute_kind_refused: "此类通知无法关闭。"
   answer_recorded: "已记录回答：{label}"
   answer_already: "回答已记录：{label}"

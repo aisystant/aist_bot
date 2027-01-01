@@ -6925,6 +6925,11 @@ notification_center:
     en: "Got it, I won't send these anymore: “{title}”. You can turn them back on in notification settings."
     description: "Ответ после нажатия «Не присылать такое»; {title} — название вида"
 
+  mute_kind_done_unlinked:
+    ru: "Хорошо, больше не пришлю: «{title}». Вернуть можно после привязки аккаунта Aisystant: /link"
+    en: "Got it, I won't send these anymore: “{title}”. You can turn them back on after linking your Aisystant account: /link"
+    description: "То же, если аккаунт не привязан и настройки уведомлений не открываются; {title} — название вида"
+
   mute_kind_refused:
     ru: "Этот вид уведомлений выключить нельзя."
     en: "This kind of notification cannot be turned off."

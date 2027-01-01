@@ -1219,6 +1219,7 @@ training:
 notification_center:
   mute_kind: "🔕 Ne plus envoyer"
   mute_kind_done: "Compris, je n'enverrai plus : « {title} ». Vous pouvez le réactiver dans les paramètres de notification."
+  mute_kind_done_unlinked: "Compris, je n'enverrai plus : « {title} ». Vous pourrez le réactiver après avoir lié votre compte Aisystant : /link"
   mute_kind_refused: "Ce type de notification ne peut pas être désactivé."
   answer_recorded: "Réponse enregistrée : {label}"
   answer_already: "Réponse déjà enregistrée : {label}"

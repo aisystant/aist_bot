@@ -378,6 +378,18 @@ async def record_press(chat_id: int, kind: str, pressed_at: datetime, center: Op
     return await _resend_press(center, chat_id, kind, account_id, pressed_at, 0, None)
 
 
+async def settings_available(chat_id: int) -> bool:
+    """Whether notification settings can show this person's switches: without one linked account they cannot.
+
+    A linked person who is not signed in still gets True; the settings screen itself asks them to sign in.
+    """
+    try:
+        return await _linked_account(chat_id) is not None
+    except Exception as exc:
+        logger.warning("[NCKind] account lookup failed, keeping the usual reply: %s: %s", type(exc).__name__, exc)
+        return True
+
+
 async def _sync_one(center: KindCenter, row) -> str:
     chat_id, kind, pressed_at = row["chat_id"], row["kind"], row["pressed_at"]
     if row["alerted_at"] is None and _now() - pressed_at > ALERT_AFTER:
