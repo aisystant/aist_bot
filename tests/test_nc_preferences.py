@@ -44,7 +44,7 @@ def pg_dsn():
     with tempfile.TemporaryDirectory(prefix="nc-kind-", dir="/tmp") as temp:
         data = Path(temp) / "data"
         init = subprocess.run([str(binaries / "initdb"), "-D", str(data), "-A", "trust", "-U", "nc_test",
-                               "--no-locale"], capture_output=True, text=True, env=env, timeout=60)
+                               "--no-locale", "--encoding=UTF8"], capture_output=True, text=True, env=env, timeout=60)
         if init.returncode != 0:
             pytest.skip(f"initdb failed: {init.stderr[-300:]}")
         start = subprocess.run([str(binaries / "pg_ctl"), "-D", str(data), "-l", f"{temp}/pg.log", "-o",

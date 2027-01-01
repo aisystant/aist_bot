@@ -49,6 +49,13 @@ def journal_key(chat_id: int, episode_start: date, stage: int) -> str:
     return f"marathon_nudge:{chat_id}:{episode_start.isoformat()}:{stage}"
 
 
+def last_day(stage: int, episode_start: date, stage1_sent_on: Optional[date]) -> date:
+    """Last day on which this due stage may still be sent."""
+    if stage == 1:
+        return episode_start + timedelta(days=STAGE1_WINDOW[1])
+    return stage1_sent_on + timedelta(days=STAGE2_WINDOW[1])
+
+
 def due_stage(
     today: date,
     episode_start: date,

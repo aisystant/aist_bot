@@ -67,6 +67,7 @@ class _Recorder:
 
 
 def _patch_job(monkeypatch, today, batch_done, episodes, sent_at=None, sent_keys=()):
+    import core.checkin_nudge_center as center_route
     import core.notification_service as ns
     import db.queries.marathon_newcomer as mn
     import db.queries.notifications as notif
@@ -96,6 +97,12 @@ def _patch_job(monkeypatch, today, batch_done, episodes, sent_at=None, sent_keys
     monkeypatch.setattr(mn, "get_checkin_episodes", _episodes)
     monkeypatch.setattr(notif, "get_notification_sent_at", _sent_at)
     monkeypatch.setattr(notif, "was_notification_sent", _was_sent)
+
+    async def _not_pinned(_key):
+        return False
+
+    monkeypatch.delenv("NC_CHECKIN_REMINDER_CHATS", raising=False)
+    monkeypatch.setattr(center_route, "is_checkin_reminder_pinned", _not_pinned)
     return rec
 
 

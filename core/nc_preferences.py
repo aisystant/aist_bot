@@ -50,7 +50,8 @@ NUDGE_KINDS = frozenset({
 })
 # Reminders of a missed check-in, of today's practice and, for the old marathon, of the lesson.
 MARATHON_REMINDERS = "marathon_reminders"
-# Every kind the bot still delivers itself and asks the center about. All are class capped.
+# Every kind the bot asks the center about before delivering it itself. All are class capped.
+# The missed check-in reminder may also be delivered by the center: core.checkin_nudge_center.
 PILOT_KINDS = NUDGE_KINDS | {MARATHON_REMINDERS}
 
 MUTE_CALLBACK_PREFIX = "ncm:"
