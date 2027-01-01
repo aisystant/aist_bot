@@ -871,7 +871,8 @@ async def _send_marathon_nudges():
     «the batch failed», and everyone would get a false reminder. In that case one
     line goes to the developer channel per day.
     """
-    from core.checkin_nudge import STAGE_TEXTS, due_stage, journal_key
+    from core.checkin_nudge import STAGE_TEXTS, due_stage, journal_key, last_day
+    from core.checkin_nudge_center import ReminderCenter, hand_over
     from core.nc_preferences import MARATHON_REMINDERS
     from core.notification_service import enqueue, CLASS_CAPPED, CLASS_OPS_ALERT
     from db.queries.marathon_newcomer import get_checkin_episodes, was_activity_batch_done
@@ -897,7 +898,10 @@ async def _send_marathon_nudges():
             )
         return
 
-    queued = 0
+    # A delivery confirmed overnight must be in the journal before stages are counted.
+    await _confirm_center_checkin_nudges()
+    center = ReminderCenter.load()
+    queued = handed_over = 0
     for episode in await get_checkin_episodes(today):
         chat_id = episode["user_id"]
         start = episode["episode_start"]
@@ -910,6 +914,9 @@ async def _send_marathon_nudges():
             continue
         key = journal_key(chat_id, start, stage)
         try:
+            if await hand_over(center, chat_id, start, stage, last_day(stage, start, stage1_on)):
+                handed_over += 1
+                continue
             res = await enqueue(
                 chat_id, CLASS_CAPPED,
                 {"text": STAGE_TEXTS[stage], "format": "markdown", "nc_kind": MARATHON_REMINDERS},
@@ -921,8 +928,21 @@ async def _send_marathon_nudges():
         if res["status"] == "queued":
             queued += 1
             logger.info(f"[MarathonNudge] Queued stage {stage} for {chat_id} (episode {start})")
-    if queued:
-        logger.info(f"[MarathonNudge] Queued total: {queued}")
+    if queued or handed_over:
+        logger.info(f"[MarathonNudge] Queued total: {queued}, left to the center: {handed_over}")
+
+
+async def _confirm_center_checkin_nudges():
+    """Journal check-in reminders the Notification Center delivered; resubmit the lost ones."""
+    from core.checkin_nudge_center import ReminderCenter, confirm_deliveries
+
+    center = ReminderCenter.load()
+    if center is None:
+        return
+    try:
+        await confirm_deliveries(center, moscow_now().date())
+    except Exception as e:
+        logger.warning(f"[MarathonNudge] Center confirmation failed: {type(e).__name__}: {e}")
 
 
 async def _process_marathon_activity_batch():
@@ -1350,6 +1370,7 @@ def init_scheduler(bot_dispatcher, aiogram_dispatcher, bot_token: str) -> AsyncI
     _scheduler.add_job(_process_marathon_activity_batch, 'cron', hour=3, minute=0)  # WP-253: nightly activity aggregation
     _scheduler.add_job(_check_marathon_missed_checkins, 'cron', hour='*/6')  # WP-330 P1: алерты наставникам о пропусках
     _scheduler.add_job(_send_marathon_nudges, 'cron', hour=10, minute=0)  # WP-330 P2: nudge при пропуске
+    _scheduler.add_job(_confirm_center_checkin_nudges, 'cron', hour='10-21', minute='15,45', max_instances=1)  # WP-568
     _scheduler.add_job(_send_marathon_weekly_digest, 'cron', day_of_week='sun', hour=18, minute=0)  # WP-330 P2: digest вс 18:00
     _scheduler.add_job(
         _send_marathon_weekly_digest, 'cron', day_of_week='sun', hour='18-23', minute='15,30,45',

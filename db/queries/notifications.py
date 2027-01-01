@@ -171,6 +171,55 @@ async def get_marathon_digest_route(key: str):
         )
 
 
+CHECKIN_REMINDER_JOURNAL_TYPE = "marathon_nudge"
+CHECKIN_REMINDER_PIN = "marathon_nudge_center"
+
+
+def checkin_reminder_pin_id(journal_key: str) -> str:
+    return f"marathon-nudge-center:{journal_key}"
+
+
+def checkin_reminder_closed_id(journal_key: str) -> str:
+    return f"marathon-nudge-center-closed:{journal_key}"
+
+
+async def is_checkin_reminder_pinned(journal_key: str) -> bool:
+    """True when this check-in reminder was handed to the Notification Center."""
+    pool = await get_learning_pool()
+    async with pool.acquire() as conn:
+        return bool(await conn.fetchval(
+            "SELECT EXISTS (SELECT 1 FROM public.domain_event WHERE source = 'aist-bot' AND external_id = $1)",
+            checkin_reminder_pin_id(journal_key),
+        ))
+
+
+async def get_unconfirmed_checkin_reminders(since: datetime) -> list[dict]:
+    """Reminders handed to the center since this time, neither journaled as sent nor closed."""
+    pool = await get_learning_pool()
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            """SELECT pin.account_id,
+                      pin.payload->>'journal_key' AS journal_key,
+                      (pin.payload->>'chat_id')::bigint AS chat_id,
+                      (pin.payload->>'episode_start')::date AS episode_start,
+                      (pin.payload->>'stage')::int AS stage,
+                      (pin.payload->>'until')::date AS until,
+                      pin.payload->>'release_key' AS release_key,
+                      pin.payload->>'sender_id' AS sender_id
+                 FROM public.domain_event pin
+                WHERE pin.source = 'aist-bot' AND pin.event_type = $1 AND pin.occurred_at >= $2
+                  AND NOT EXISTS (
+                      SELECT 1 FROM public.domain_event done
+                       WHERE done.source = 'aist-bot'
+                         AND done.external_id IN (
+                             'notification-' || (pin.payload->>'journal_key'),
+                             'marathon-nudge-center-closed:' || (pin.payload->>'journal_key')))
+                ORDER BY pin.occurred_at""",
+            CHECKIN_REMINDER_PIN, since,
+        )
+    return [dict(row) for row in rows]
+
+
 async def get_notification_sent_at(idempotency_key: str) -> Optional[datetime]:
     """When the notification with this key was journaled as sent (UTC), or None.
 

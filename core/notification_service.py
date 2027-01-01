@@ -29,7 +29,12 @@ from typing import Awaitable, Callable, Optional
 from zoneinfo import ZoneInfo
 
 from db.connection import get_pool
-from db.queries.notifications import try_insert_notification, was_notification_sent
+from db.queries.notifications import (
+    CHECKIN_REMINDER_JOURNAL_TYPE,
+    is_checkin_reminder_pinned,
+    try_insert_notification,
+    was_notification_sent,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -393,6 +398,10 @@ async def _deliver_row_unguarded(conn, row, deliver_fn) -> str:
     # экземпляром. Дубль не доставляем.
     try:
         already_sent = await was_notification_sent(journal_key)
+        # Queued before the reminder was handed to the Notification Center, which now owns it.
+        center_owns = (
+            row["journal_type"] == CHECKIN_REMINDER_JOURNAL_TYPE and await is_checkin_reminder_pinned(journal_key)
+        )
     except Exception as e:
         # Journal unreachable: nothing was sent yet, so this is safely retryable.
         return await _retry_or_give_up(conn, row, e)
@@ -400,6 +409,10 @@ async def _deliver_row_unguarded(conn, row, deliver_fn) -> str:
         await _set_status(conn, queue_id, "suppressed", "journal-dup")
         logger.info("[Delivery] journal-dup skip id=%s chat=%s class=%s",
                     queue_id, chat_id, klass)
+        return "suppressed"
+    if center_owns:
+        await _set_status(conn, queue_id, "suppressed", "handed-to-center")
+        logger.info("[Delivery] handed-to-center skip id=%s chat=%s", queue_id, chat_id)
         return "suppressed"
 
     try:
@@ -575,6 +588,18 @@ async def was_queue_row_sent(dedup_key: str) -> bool:
             dedup_key,
         )
     return row is not None
+
+
+async def live_queue_statuses(dedup_key: str) -> set[str]:
+    """Statuses of the rows with this key that were or still may be delivered (no time window)."""
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            """SELECT DISTINCT status FROM development.notification_queue
+               WHERE dedup_key = $1 AND status IN ('queued', 'sending', 'sent', 'unknown')""",
+            dedup_key,
+        )
+    return {row["status"] for row in rows}
 
 
 async def _is_duplicate(conn, dedup_key: str, window_hours: int) -> bool:

@@ -27,16 +27,16 @@ class DigestDeliveryError(RuntimeError):
 
 
 @dataclass(frozen=True)
-class DigestCenter:
+class SignedCenter:
+    """The center as the marathon sender sees it: one key, signed requests."""
+
     base_url: str
     key_id: str
     secret: bytes
     sender_id: str
 
     @classmethod
-    def load(cls) -> DigestCenter | None:
-        if os.getenv("NC_MARATHON_DIGEST_ENABLED") != "true":
-            return None
+    def from_env(cls):
         base_url = os.getenv("NC_CENTER_BASE_URL", "").rstrip("/")
         key_id = os.getenv("NC_MARATHON_DIGEST_KEY_ID", "")
         encoded = os.getenv("NC_MARATHON_DIGEST_SECRET", "")
@@ -73,6 +73,14 @@ class DigestCenter:
         except (aiohttp.ClientError, TimeoutError, ValueError) as exc:
             raise DigestDeliveryError("digest Center response unavailable") from exc
         raise DigestDeliveryError("invalid digest Center response")
+
+
+class DigestCenter(SignedCenter):
+    @classmethod
+    def load(cls) -> DigestCenter | None:
+        if os.getenv("NC_MARATHON_DIGEST_ENABLED") != "true":
+            return None
+        return cls.from_env()
 
     async def route(self, account_id: str) -> str:
         status, body = await self._post("/internal/marathon-digest/route", {"recipient": account_id})
