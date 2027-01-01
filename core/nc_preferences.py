@@ -44,10 +44,14 @@ from db.connection import get_pool
 
 logger = logging.getLogger(__name__)
 
-# Kinds of the pilot slice: all are class capped and produced by the nudge registry.
-PILOT_KINDS = frozenset({
+# Kinds produced by the nudge registry; the general nudge switch of the bot stops them too.
+NUDGE_KINDS = frozenset({
     "engagement_reactivation", "practice_rhythm", "recognition_progress", "onboarding_lifecycle",
 })
+# Reminders of a missed check-in, of today's practice and, for the old marathon, of the lesson.
+MARATHON_REMINDERS = "marathon_reminders"
+# Every kind the bot still delivers itself and asks the center about. All are class capped.
+PILOT_KINDS = NUDGE_KINDS | {MARATHON_REMINDERS}
 
 MUTE_CALLBACK_PREFIX = "ncm:"
 
@@ -128,10 +132,11 @@ class KindCenter:
             raise KindCenterError("kind state Center unavailable") from exc
         if status == 400:
             raise KindCenterRejected("kind state Center found the request malformed")
-        if status in (401, 403, 404):
-            logger.error("[NCKind] center refused %s with %s: check key, granted kinds and rollout order",
-                         path, status)
+        if status in (401, 404):
+            logger.error("[NCKind] center refused %s with %s: check key and rollout order", path, status)
         if status == 403:
+            # Expected while a new kind waits for its grant: an error per message would raise a false alarm.
+            logger.warning("[NCKind] center refused %s with 403: check granted kinds", path)
             raise KindNotGranted("kind state Center does not grant this kind to the bot")
         if status != 200 or not isinstance(result, dict):
             raise KindCenterError(f"kind state Center answered {status}")

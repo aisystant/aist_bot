@@ -422,6 +422,47 @@ async def test_enqueue_records_kind_disabled_and_does_not_queue(monkeypatch):
     assert not any("INSERT INTO development.notification_queue" in sql for sql, _ in conn.executed)
 
 
+async def test_marathon_reminders_follow_the_center_and_go_on_until_the_kind_is_granted(pool):
+    kind = ncp.MARATHON_REMINDERS
+    assert await ncp.decide(CHAT, kind, center(state=ncp.KindNotGranted("403"))) == "allow"
+    assert await ncp.decide(CHAT, kind, center(state=DOWN)) == "allow"
+    ncp._center_paused_until = 0.0
+    assert await ncp.decide(CHAT, kind, center(state="suppress")) == "suppress"
+    assert await ncp.decide(CHAT, kind, center(state=ncp.KindNotGranted("403"))) == "suppress"
+    assert await ncp.decide(CHAT, kind, center(state="allow")) == "allow"
+
+
+@pytest.mark.parametrize("answer,status,rows", [("suppress", "suppressed", 0), ("allow", "queued", 1)])
+async def test_shared_queue_takes_a_message_only_while_its_kind_is_on(monkeypatch, answer, status, rows):
+    from core import notification_service as ns
+
+    class Conn(_FakeConn):
+        inserted = 0
+
+        async def fetchval(self, sql, *args):
+            return False if "bot_blocked" in sql else 0
+
+        async def fetchrow(self, sql, *args):
+            if "INSERT INTO development.notification_queue" not in sql:
+                return None
+            self.inserted += 1
+            return {"id": 1}
+
+    conn = Conn()
+
+    async def get_pool():
+        return _FakePool(conn)
+
+    decide = AsyncMock(return_value=answer)
+    monkeypatch.setattr(ncp, "decide_or_allow", decide)
+    monkeypatch.setattr(ns, "get_pool", get_pool)
+    spec = {"text": "Hi", "nc_kind": ncp.MARATHON_REMINDERS}
+    result = await ns.enqueue(CHAT, ns.CLASS_CAPPED, spec)
+    assert (result["status"], conn.inserted) == (status, rows)
+    assert answer == "allow" or result["reason"] == "kind_disabled"
+    decide.assert_awaited_once_with(CHAT, ncp.MARATHON_REMINDERS)
+
+
 async def test_send_time_check_stops_a_queued_row(monkeypatch):
     from core import notification_service as ns
 
@@ -447,7 +488,7 @@ async def test_dev_check_command_shows_center_answers_and_sends_the_real_button(
     monkeypatch.setenv("DEVELOPER_CHAT_ID", str(CHAT))
     monkeypatch.setattr(ncp, "load_center", lambda: object())
     answers = {"engagement_reactivation": "allow", "practice_rhythm": "suppress", "recognition_progress": "allow",
-               "onboarding_lifecycle": "allow"}
+               "onboarding_lifecycle": "allow", "marathon_reminders": "allow"}
 
     async def decide(_chat, kind, center=None):
         return answers[kind]

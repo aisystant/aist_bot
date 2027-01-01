@@ -17,7 +17,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from clients.gateway_mcp import NOTIFICATIONS_NO_ACCESS, NOTIFICATIONS_OK
 from core.channel_mention_delivery import KIND as MENTION_KIND
 from core.channel_mention_delivery import owner_chat_id
-from core.nc_preferences import PILOT_KINDS
+from core.nc_preferences import NUDGE_KINDS
 from i18n import get_i18n, t
 
 OPEN_CALLBACK = "upd_notifications"
@@ -138,7 +138,7 @@ def card_text(lang: str, kind: dict, nudges_off: bool, notice: str = "") -> str:
         parts.append(f"{t('settings.notifications_state_on', lang)} {t('settings.notifications_off_effect', lang)}")
     else:
         parts.append(t('settings.notifications_state_off', lang))
-    if nudges_off and kind['kind'] in PILOT_KINDS:
+    if nudges_off and kind['kind'] in NUDGE_KINDS:
         # This kind also carries a message the center sends itself, which the general switch does not stop.
         key = 'nudges_off_offer' if kind['kind'] == "onboarding_lifecycle" else 'nudges_off'
         parts.append("ℹ️ " + t(f'settings.notifications_{key}', lang))

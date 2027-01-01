@@ -262,6 +262,7 @@ settings:
   notification_name_practice_rhythm: "Ritmo"
   notification_name_recognition_progress: "Mi progreso"
   notification_name_onboarding_lifecycle: "Primeros pasos"
+  notification_name_marathon_reminders: "Recordatorios del maratón"
   notification_name_subscription_renewal_reminder: "Renovación"
   notification_name_channel_mention: "Menciones"
   notification_name_action_confirmation: "Confirmaciones"
@@ -1229,3 +1230,4 @@ notification_center:
     practice_rhythm: "Ritmo de práctica"
     recognition_progress: "Reconocimiento del progreso"
     onboarding_lifecycle: "Primeros pasos"
+    marathon_reminders: "Recordatorios del maratón"

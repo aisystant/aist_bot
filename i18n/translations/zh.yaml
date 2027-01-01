@@ -262,6 +262,7 @@ settings:
   notification_name_practice_rhythm: "练习节奏"
   notification_name_recognition_progress: "我的进展"
   notification_name_onboarding_lifecycle: "入门步骤"
+  notification_name_marathon_reminders: "马拉松提醒"
   notification_name_subscription_renewal_reminder: "续订提醒"
   notification_name_channel_mention: "频道提及"
   notification_name_action_confirmation: "操作确认"
@@ -1229,3 +1230,4 @@ notification_center:
     practice_rhythm: "练习节奏"
     recognition_progress: "进步认可"
     onboarding_lifecycle: "入门步骤"
+    marathon_reminders: "马拉松提醒"
