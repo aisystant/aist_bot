@@ -484,3 +484,22 @@ async def test_nudge_test_error_text_cannot_break_the_telegram_message(monkeypat
 
     await dev.cmd_nudge_test(SimpleNamespace(chat=SimpleNamespace(id=CHAT), answer=answer))
     assert "&lt;class &#x27;NoneType&#x27;&gt;" in sent[-1] and "<class" not in sent[-1]
+
+
+@pytest.mark.parametrize("outcome,account,expected", [
+    (None, None, "/link"),
+    (None, ACCOUNT, "настройках"),
+    ("applied", None, "настройках"),
+    (None, OSError("down"), "настройках"),
+])
+async def test_reply_to_a_press_offers_only_a_way_back_that_works(monkeypatch, outcome, account, expected):
+    from handlers import callbacks
+
+    lookup = AsyncMock(side_effect=account) if isinstance(account, Exception) else AsyncMock(return_value=account)
+    monkeypatch.setattr(ncp, "_linked_account", lookup)
+    monkeypatch.setattr(ncp, "record_press", AsyncMock(return_value=outcome))
+    monkeypatch.setattr(callbacks, "get_intern", AsyncMock(return_value={"language": "ru"}))
+    message = SimpleNamespace(chat=SimpleNamespace(id=CHAT), answer=AsyncMock(), edit_reply_markup=AsyncMock())
+    await callbacks.cb_nc_mute_kind(SimpleNamespace(data="ncm:" + KIND, message=message, answer=AsyncMock()))
+    (text,), _ = message.answer.await_args
+    assert "Возвращение к работе" in text and expected in text

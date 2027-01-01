@@ -44,7 +44,7 @@ async def cb_nc_mute_kind(callback: CallbackQuery):
     The press is kept locally first, so it holds even while the center is down;
     the scheduler resends it until the center confirms (core.nc_preferences).
     """
-    from core.nc_preferences import PILOT_KINDS, record_press
+    from core.nc_preferences import PILOT_KINDS, record_press, settings_available
 
     kind = callback.data[len(MUTE_CALLBACK_PREFIX):]
     chat_id = callback.message.chat.id
@@ -73,7 +73,9 @@ async def cb_nc_mute_kind(callback: CallbackQuery):
         await callback.message.answer(t('notification_center.mute_kind_refused', lang))
     else:  # applied, already off, kept in the bot, or waiting for the center
         title = t(f'notification_center.kind_title.{kind}', lang)
-        await callback.message.answer(t('notification_center.mute_kind_done', lang, title=title))
+        # Only an unconfirmed press can come from a person without a linked account.
+        reply = 'mute_kind_done' if outcome or await settings_available(chat_id) else 'mute_kind_done_unlinked'
+        await callback.message.answer(t(f'notification_center.{reply}', lang, title=title))
 
 
 # === Ответ на запрос подтверждения из Центра уведомлений (WP-568 Ф27) ===
