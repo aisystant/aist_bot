@@ -177,7 +177,9 @@ if row:
 
 **Что возвращает:** `{chat_id, access_token, refresh_token, expires_at, ory_id}` или `None` (пользователь не подключён к Gateway).
 
-**Мониторинг (WP-7 GTW6, реализовано 2026-07-13):** `WARNING "Gateway: token cache miss"` в логах сам по себе никуда не долетает — `error_logs` слушает только ERROR+, и в этом Grafana-инстансе нет датасорса с сырыми логами бота. Поэтому каждый cache miss дополнительно (fire-and-forget, `_record_token_cache_miss_metric` в `clients/gateway_mcp.py`) пишет строку в `health.internal_metrics` (`metric_name='gateway_token_cache_miss', worker='aist-bot'`, БД `learning` — `db/queries/internal_metrics.py`). Grafana-алерт «Gateway Token Cache Miss Spike» (folder `aist-bot-alerts`) считает `COUNT(*)` за последний час и алертит при >10.
+**Мониторинг (WP-7 GTW6, реализовано 2026-07-13):** `WARNING "Gateway: token cache miss"` в логах сам по себе никуда не долетает — `error_logs` слушает только ERROR+, и в этом Grafana-инстансе нет датасорса с сырыми логами бота. Поэтому каждый cache miss, для которого токен нашёлся в БД, дополнительно (fire-and-forget, `_record_token_cache_miss_metric` в `clients/gateway_mcp.py`) пишет строку в `health.internal_metrics` (`metric_name='gateway_token_cache_miss', worker='aist-bot'`, БД `learning` — `db/queries/internal_metrics.py`). Grafana-алерт «Gateway Token Cache Miss Spike» (folder `aist-bot-alerts`) считает `COUNT(*)` за последний час и алертит при >10.
+
+**Что считается потерей (WP-625, 2027-01-01):** только токен, который есть в БД, но пропал из памяти. Раньше строка писалась до чтения БД и считала людей, которые никогда не входили. Пре-генерация уроков марафона ищет материалы для всех, у кого совпало время урока, поэтому алерт загорался каждый день в 04:00, 06:00 и 09:00 МСК (за три часа до урока).
 
 ### 5.5. Eager reload на первом обращении + негативный TTL-кэш (2026-07-23)
 

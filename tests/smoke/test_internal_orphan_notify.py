@@ -28,6 +28,14 @@ async def notify(monkeypatch):
     monkeypatch.setattr(
         reindex_alert, "write_reindex_center", AsyncMock(return_value=True)
     )
+    from core import center_events
+
+    monkeypatch.setattr(
+        center_events, "push_center_event", AsyncMock(return_value=True)
+    )
+    monkeypatch.setattr(
+        center_events, "fetch_github_login", AsyncMock(return_value="octo-user")
+    )
     monkeypatch.setenv("INTERNAL_NOTIFY_SECRET", "synthetic-test-secret")
     monkeypatch.setenv("OPS_ALERT_CHAT_ID", "123")
     source = Path(__file__).resolve().parents[2] / "oauth_server.py"
@@ -77,27 +85,32 @@ async def post(client, body, signature=None):
     return Reply(await client(request))
 
 
+def center_writes():
+    from core import center_events
+
+    return center_events.push_center_event
+
+
 @pytest.mark.asyncio
-async def test_acknowledges_telegram_delivery_and_escapes_html(notify):
+async def test_orphan_goes_to_the_center_and_never_to_chat(notify):
     client, bot, _ = notify
     response = await post(
         client,
         {
             "type": "installation_orphaned",
-            "installation_id": "<123>",
-            "github_user_id": "456&789",
+            "installation_id": 123542883,
+            "github_user_id": 42,
+            "action": "added",
         },
     )
     assert response.status == 200
-    assert await response.json() == {"ok": True}
-    bot.send_message.assert_awaited_once()
-    sent = bot.send_message.await_args.kwargs
-    assert sent["chat_id"] == 123
-    assert sent["parse_mode"] == "HTML"
-    assert "&lt;123&gt;" in sent["text"]
-    assert "456&amp;789" in sent["text"]
-    assert "GitHub-установка не сопоставлена" in sent["text"]
-    assert "подключение потерялось" not in sent["text"]
+    assert await response.json() == {"ok": True, "route": "digest"}
+    bot.send_message.assert_not_awaited()
+    source, event = center_writes().await_args.args
+    assert source == "github-installation"
+    assert event["event"] == "notification"
+    assert event["correlation_id"].startswith("installation-orphaned:123542883:")
+    assert "octo-user" in event["detail"]
 
 
 @pytest.mark.asyncio
@@ -118,35 +131,28 @@ async def test_missing_secret_does_not_send(notify, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_missing_chat_is_retryable(notify, monkeypatch):
+async def test_center_failure_is_retryable_and_the_retry_is_not_deduped(notify):
     client, bot, _ = notify
-    monkeypatch.delenv("OPS_ALERT_CHAT_ID")
-    response = await post(client, {"type": "installation_orphaned"})
-    assert response.status == 503
-    assert await response.json() == {"ok": False, "reason": "ops_chat_not_configured"}
+    body = {"type": "installation_orphaned", "installation_id": 123}
+    center_writes().return_value = False
+    refused = await post(client, body)
+    assert refused.status == 503
+    assert await refused.json() == {"ok": False, "reason": "center_unavailable"}
+    center_writes().return_value = True
+    retried = await post(client, body)
+    assert await retried.json() == {"ok": True, "route": "digest"}
     bot.send_message.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_missing_bot_is_retryable(notify):
-    client, bot, namespace = notify
-    namespace["_bot_instance"] = None
-    response = await post(client, {"type": "installation_orphaned"})
-    assert response.status == 503
-    assert await response.json() == {"ok": False, "reason": "bot_not_ready"}
-    bot.send_message.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_telegram_failure_is_not_acknowledged(notify):
-    client, bot, _ = notify
-    bot.send_message.side_effect = RuntimeError("synthetic delivery failure")
-    response = await post(
-        client, {"type": "installation_orphaned", "installation_id": 123}
-    )
-    assert response.status == 500
-    assert (await response.json())["ok"] is False
-    bot.send_message.assert_awaited_once()
+async def test_unexpected_center_error_releases_the_reservation(notify):
+    client, _, _ = notify
+    body = {"type": "installation_orphaned", "installation_id": 123}
+    center_writes().side_effect = RuntimeError("synthetic failure")
+    with pytest.raises(RuntimeError):
+        await post(client, body)
+    center_writes().side_effect = None
+    assert (await post(client, body)).status == 200
 
 
 @pytest.mark.asyncio
@@ -250,22 +256,14 @@ def test_timeout_classification_does_not_guess_other_formats(error):
 
 
 @pytest.mark.asyncio
-async def test_orphan_is_deduped_by_installation_and_names_added_action(notify):
-    client, bot, _ = notify
-    body = {
-        "type": "installation_orphaned",
-        "installation_id": 123542883,
-        "github_user_id": 46213661,
-        "action": "added",
-    }
+async def test_orphan_is_deduped_by_installation(notify):
+    client, _, _ = notify
+    body = {"type": "installation_orphaned", "installation_id": 123542883}
     first = await post(client, body)
     second = await post(client, body)
     assert first.status == 200
     assert await second.json() == {"ok": True, "deduped": True}
-    bot.send_message.assert_awaited_once()
-    assert (
-        "Событие: добавление репозитория" in bot.send_message.await_args.kwargs["text"]
-    )
+    center_writes().assert_awaited_once()
 
 
 # --- WP-568, 16.11: an unknown reindex result must not repeat in chat every hour ---

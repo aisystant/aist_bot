@@ -176,3 +176,21 @@ async def test_negative_cache_timestamp_does_not_slide_within_ttl():
     assert result is None
     mock_refresh.assert_not_called()
     assert client._no_token_users[user_id] == first_failure_ts
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("row_in_db, expected_rows", [(True, 1), (False, 0)])
+async def test_metric_counts_only_tokens_that_exist_in_the_database(row_in_db, expected_rows):
+    """A person who never signed in has no token to lose; lesson pre-generation calls the
+    gateway for everyone scheduled at one minute and used to raise the alert daily (WP-625)."""
+    client = GatewayMCPClient(url="http://gateway.test")
+    row = {"access_token": "a", "refresh_token": "r", "expires_at": None, "ory_id": "x"}
+    db_row = row if row_in_db else None
+    refreshed = {**row, "from_cache": True}
+
+    with patch("db.queries.ory_tokens.load_one_ory_token", new=AsyncMock(return_value=db_row)), \
+         patch("db.queries.ory_tokens.refresh_ory_token_with_lock", new=AsyncMock(return_value=refreshed)), \
+         patch.object(client, "_record_token_cache_miss_metric", new=AsyncMock()) as record:
+        assert await client._refresh_single_token(42) is row_in_db
+
+    assert record.call_count == expected_rows
