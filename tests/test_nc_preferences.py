@@ -289,6 +289,40 @@ async def test_no_account_follows_the_press_only(pool, monkeypatch):
     fake.disable.assert_not_awaited()
 
 
+async def test_press_holds_while_the_check_is_off_and_reaches_the_center_later(pool, monkeypatch):
+    monkeypatch.delenv("NC_KIND_STATE_ENABLED", raising=False)
+    assert await ncp.decide(CHAT, KIND) == "allow"  # no press: messages go as before
+    pressed_at = datetime.now(timezone.utc)
+    assert await ncp.record_press(CHAT, KIND, pressed_at) is None
+    assert await ncp.decide(CHAT, KIND) == "suppress"
+    assert await ncp.decide(CHAT, "practice_rhythm") == "allow"  # only the pressed kind stops
+    assert await ncp.decide(CHAT + 1, KIND) == "allow"
+
+    back_on = center(disable="applied")
+    assert (await ncp.sync_pending(back_on))["settled"] == 1
+    back_on.disable.assert_awaited_once()
+    assert back_on.disable.await_args.args[2] == pressed_at
+    assert (await mirror(pool))["pending_sync"] is False
+
+
+async def test_missing_mirror_table_while_the_check_is_off_allows_and_logs_once(pool, monkeypatch, caplog):
+    monkeypatch.delenv("NC_KIND_STATE_ENABLED", raising=False)
+    monkeypatch.setattr(ncp, "_missing_table_logged", False)
+    await pool.execute("DROP TABLE development.nc_kind_state")
+    with caplog.at_level("WARNING", logger=ncp.logger.name):
+        assert await ncp.decide(CHAT, KIND) == "allow"
+        assert await ncp.decide(CHAT, KIND) == "allow"
+    assert [(r.levelname, "migration 056" in r.getMessage()) for r in caplog.records] == [("WARNING", True)]
+
+
+async def test_switched_off_kind_leaves_the_day_to_the_next_one_while_the_check_is_off(pool, monkeypatch):
+    monkeypatch.delenv("NC_KIND_STATE_ENABLED", raising=False)
+    await ncp.record_press(CHAT, KIND, datetime.now(timezone.utc))
+    first, second = {"rule_id": "a"}, {"rule_id": "b"}
+    kinds = {"a": KIND, "b": "practice_rhythm"}
+    assert await ncp.drop_switched_off(CHAT, [first, second], kinds.get) == [second]
+
+
 async def test_decide_or_allow_never_loses_a_message(monkeypatch):
     monkeypatch.setattr(ncp, "decide", AsyncMock(side_effect=asyncpg.UndefinedTableError("no table")))
     assert await ncp.decide_or_allow(CHAT, KIND) == "allow"

@@ -2822,7 +2822,7 @@ async def send_engagement_nudges():
         canonical_type_for_rule,
     )
     from core.claims import get_recent_claims, filter_cross_pipeline_candidates
-    from core.nc_preferences import SUPPRESS, decide_or_allow, load_center
+    from core.nc_preferences import drop_switched_off, load_center
     from db.queries.nudges import get_nudge_candidates
     from i18n import t
 
@@ -2998,11 +2998,9 @@ async def send_engagement_nudges():
 
             # WP-568 F19 E4b: a kind the person switched off must not take the
             # day's only slot from the other kinds, so drop it before choosing.
-            if mute_enabled:
-                nudges = [n for n in nudges
-                          if await decide_or_allow(chat_id, canonical_type_for_rule(n['rule_id'])) != SUPPRESS]
-                if not nudges:
-                    continue
+            nudges = await drop_switched_off(chat_id, nudges, canonical_type_for_rule)
+            if not nudges:
+                continue
 
             # Build message text for the first applicable nudge only — one
             # nudge per user per day, so there is no point paying for Haiku
