@@ -4,8 +4,9 @@ The bot still delivers its optional nudges itself; the center owns the switch.
 Design agreed in peer session 2026-12-04-08 (Claude + Kimi):
 
 - The center's answer always wins while it answers. Every answer is copied to a
-  local mirror (development.nc_kind_state), used only when the center is down:
-  a known "suppress" keeps suppressing, a person who never switched off gets the
+  local mirror (development.nc_kind_state), which decides only when the center is
+  not asked (down, off or misconfigured, or the person has no linked account): a
+  known "suppress" keeps suppressing, a person who never switched off gets the
   message as before this stage.
 - A "do not send this" press is written to the mirror first (pending_sync) and
   then to the center with the press time. The center answers superseded when the
@@ -16,7 +17,10 @@ Design agreed in peer session 2026-12-04-08 (Claude + Kimi):
   (3 s timeout, at most once a minute per chat and kind) instead of overwriting the
   mirror, because "allow" cannot tell "switched on later" from "never heard of it".
 
-Everything is off unless NC_KIND_STATE_ENABLED=true.
+Without NC_KIND_STATE_ENABLED=true the center is never asked and new nudges carry no
+button, but the buttons already sent still promise "no more of these": decide() then
+follows the mirror alone, and a press waits there until the stage is on again. Until
+then a switch-on made in the settings screen or another window is not seen.
 """
 
 from __future__ import annotations
@@ -29,9 +33,10 @@ import re
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import Callable, Optional
 
 import aiohttp
+import asyncpg
 
 from core.marathon_digest_delivery import _linked_account
 from core.nc_delivery import _signature
@@ -155,6 +160,7 @@ class KindCenter:
 
 
 _config_error_logged = False
+_missing_table_logged = False
 
 
 def load_center() -> Optional[KindCenter]:
@@ -164,7 +170,7 @@ def load_center() -> Optional[KindCenter]:
         return KindCenter.load()
     except KindCenterError as exc:
         if not _config_error_logged:
-            logger.error("[NCKind] %s — switch check stays off", exc)
+            logger.error("[NCKind] %s — center is not asked, the mirror decides", exc)
             _config_error_logged = True
         return None
 
@@ -279,6 +285,18 @@ async def _resend_press(
     return outcome
 
 
+async def _read_mirror_without_center(chat_id: int, kind: str):
+    """The mirror row while the stage is off; the database owner may not have created the table yet."""
+    global _missing_table_logged
+    try:
+        return await _read_mirror(chat_id, kind)
+    except asyncpg.UndefinedTableError:
+        if not _missing_table_logged:
+            logger.warning("[NCKind] no mirror table (migration 056), nudges go as before")
+            _missing_table_logged = True
+        return None
+
+
 def _from_mirror(mirror) -> str:
     return SUPPRESS if mirror and mirror["state"] == SUPPRESS else ALLOW
 
@@ -293,7 +311,7 @@ async def decide(chat_id: int, kind: Optional[str], center: Optional[KindCenter]
         return ALLOW
     center = center if center is not None else load_center()
     if center is None:
-        return ALLOW
+        return _from_mirror(await _read_mirror_without_center(chat_id, kind))
     mirror = await _read_mirror(chat_id, kind)
     if _center_paused():
         return _from_mirror(mirror)
@@ -415,3 +433,8 @@ async def decide_or_allow(chat_id: int, kind: Optional[str]) -> str:
         logger.error("[NCKind] switch check failed kind=%s, sending as before: %s: %s",
                      kind, type(exc).__name__, exc)
         return ALLOW
+
+
+async def drop_switched_off(chat_id: int, nudges: list, kind_of: Callable[[str], Optional[str]]) -> list:
+    """Nudges whose kind the person did not switch off, in the same order."""
+    return [n for n in nudges if await decide_or_allow(chat_id, kind_of(n["rule_id"])) != SUPPRESS]
