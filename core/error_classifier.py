@@ -226,6 +226,7 @@ _SUPPRESSED_PATTERNS: list[re.Pattern] = [
     re.compile(r"(?i)RetryAfter|flood.?control"),  # TG rate limit, auto-handled
     # peer-session 2026-06-05-02: два класса, что монитор ложно клеил как claude_api/L2.
     re.compile(r"(?i)WakaTime API error 422|missing a timezone"),  # внешнее per-user: нет таймзоны в чужом WakaTime-аккаунте, наш код не чинит
+    re.compile(r"WakaTime API error: 40[13]\b"),  # the person's own WakaTime key is refused; stays in /errors
     re.compile(r"(?i)Unclosed (client session|connector)"),  # resource leak — лечится закрытием сессий в shutdown, не код-баг класса Claude
 ]
 

@@ -2198,49 +2198,26 @@ async def internal_notify_handler(request: web.Request) -> web.Response:
         return web.json_response(outcome, status=status)
 
     if notify_type == 'installation_orphaned':
-        import asyncio as _asyncio
-        import html as _html
+        from core import center_events
         from core.ops_alert_dedup import mark_alert_sent, release_reservation, reserve_installation_orphaned
-        ops_chat_id = os.getenv('OPS_ALERT_CHAT_ID', '')
-        if not ops_chat_id:
-            logger.warning("[InternalNotify] installation_orphaned получен, но OPS_ALERT_CHAT_ID не задан: %s", body)
-            return web.Response(text=json.dumps({"ok": False, "reason": "ops_chat_not_configured"}), content_type="application/json", status=503)
-        if not _bot_instance:
-            logger.warning("[InternalNotify] Bot instance not ready")
-            return web.Response(text=json.dumps({"ok": False, "reason": "bot_not_ready"}), content_type="application/json", status=503)
+
         accepted, reservation, token = await reserve_installation_orphaned(body)
         if not accepted:
             logger.info("[InternalNotify] installation_orphaned deduped key=%s", reservation)
             return web.Response(text=json.dumps({"ok": True, "deduped": True}), content_type="application/json")
-        installation_id = _html.escape(str(body.get('installation_id', '?')))
-        github_user_id = _html.escape(str(body.get('github_user_id', '?')))
-        action_text = {
-            'added': 'добавление репозитория',
-            'removed': 'удаление репозитория',
-            'deleted': 'удаление установки',
-            'suspend': 'приостановка установки',
-            'unsuspend': 'возобновление установки',
-        }.get(body.get('action'), 'изменение установки')
+        written = False
         try:
-            await _bot_instance.send_message(
-                chat_id=int(ops_chat_id),
-                text=(
-                    f"⚠️ <b>GitHub-установка не сопоставлена</b>: установка <code>{installation_id}</code> "
-                    f"не связана ни с одним пользователем (github_user_id=<code>{github_user_id}</code>).\n"
-                    f"Событие: {action_text}. Запись в knowledge.orphaned_installation_events ждёт разбора."
-                ),
-                parse_mode="HTML",
-            )
-            mark_alert_sent(reservation, token)
-            logger.info("[InternalNotify] installation_orphaned installation_id=%s sent", installation_id)
-            return web.Response(text=json.dumps({"ok": True}), content_type="application/json")
-        except _asyncio.CancelledError:
-            release_reservation(reservation, token)
-            raise
-        except Exception as e:
-            release_reservation(reservation, token)
-            logger.exception("[InternalNotify] Error sending installation_orphaned: %s", e)
-            return web.Response(text=json.dumps({"ok": False, "error": str(e)}), content_type="application/json", status=500)
+            written = await center_events.write_installation_orphaned(body, reservation)
+        finally:
+            if written:
+                mark_alert_sent(reservation, token)
+            else:
+                release_reservation(reservation, token)
+        if not written:
+            # The sender keeps the event and retries until it is acknowledged.
+            return web.json_response({"ok": False, "reason": "center_unavailable"}, status=503)
+        logger.info("[InternalNotify] installation_orphaned key=%s written to the Center", reservation)
+        return web.json_response({"ok": True, "route": "digest"})
 
     if notify_type != 'repo_indexing_started' or not telegram_id:
         logger.warning("[InternalNotify] Unknown type or missing telegram_id: %s", body)

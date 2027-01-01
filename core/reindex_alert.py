@@ -113,23 +113,11 @@ def reindex_action(body: dict) -> str:
 
 
 async def write_reindex_center(body: dict) -> bool:
-    """Acknowledge only a Center write. A retry uses the same Loki timestamp."""
-    import asyncio
-    import json
-    import logging
-    import os
-    import time
+    """Acknowledge only a Center write."""
     import uuid
 
-    import aiohttp
+    from core.center_events import push_center_event
 
-    url = os.getenv("REINDEX_CENTER_LOKI_URL", "").strip().rstrip("/")
-    user = os.getenv("REINDEX_CENTER_LOKI_USER", "").strip()
-    token = os.getenv("REINDEX_CENTER_LOKI_TOKEN", "").strip()
-    if not (url and user and token):
-        logging.getLogger(__name__).warning("Reindex Center credentials are incomplete")
-        return False
-    url = url.removesuffix("/loki/api/v1/push") + "/loki/api/v1/push"
     entries = body.get("failed", [])
     errors = (
         [str(entry.get("error", "")) for entry in entries if isinstance(entry, dict)]
@@ -152,37 +140,7 @@ async def write_reindex_center(body: dict) -> bool:
         "correlation_id": "knowledge-reindex:request:"
         + str(body.get("event_id") or uuid.uuid4()),
     }
-    payload = {
-        "streams": [
-            {
-                "stream": {
-                    "job": "notification-center",
-                    "source": "knowledge-reindex",
-                    "severity": "warning",
-                    "needs_decision": "false",
-                },
-                "values": [
-                    [str(time.time_ns()), json.dumps(event, ensure_ascii=False)]
-                ],
-            }
-        ]
-    }
-    timeout = aiohttp.ClientTimeout(total=4)
-    async with aiohttp.ClientSession(timeout=timeout) as session:
-        for attempt in range(2):
-            try:
-                async with session.post(
-                    url, json=payload, auth=aiohttp.BasicAuth(user, token)
-                ) as response:
-                    if response.status in (200, 204):
-                        return True
-                    if response.status < 500 and response.status != 429:
-                        break
-            except (aiohttp.ClientError, asyncio.TimeoutError) as error:
-                logging.getLogger(__name__).warning(
-                    "Reindex Center write failed: %s", type(error).__name__
-                )
-    return False
+    return await push_center_event("knowledge-reindex", event)
 
 
 async def route_reindex_alert(body: dict) -> tuple[dict, int]:

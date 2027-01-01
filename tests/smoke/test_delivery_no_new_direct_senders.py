@@ -185,7 +185,6 @@ INITIATIVE_PENDING: frozenset[tuple[str, str]] = frozenset({
     ("oauth_server.py", "chatwoot_webhook_handler"),
     ("oauth_server.py", "github_callback_handler"),
     ("oauth_server.py", "google_calendar_callback_handler"),
-    ("oauth_server.py", "internal_notify_handler"),
     ("oauth_server.py", "internal_notify_handler._send"),
     ("oauth_server.py", "linear_callback_handler"),
     ("oauth_server.py", "twin_callback_handler"),
