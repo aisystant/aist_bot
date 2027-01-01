@@ -265,12 +265,9 @@ class GatewayMCPClient:
     # Delays before re-trying discovery when the cache is still empty after startup.
     DISCOVERY_RETRY_DELAYS = (30, 60, 120)
 
-    # WP-7 (2026-07-23): TTL негативного кэша «токена нет в БД» — без него каждый
-    # запрос от T0/непривязанного пользователя (напр. collect_pre_search на любой
-    # вопрос) бьёт в load_one_ory_token() на каждый вызов и спамит
-    # gateway_token_cache_miss метрику → ложные срабатывания Grafana-алерта
-    # «Gateway Token Cache Miss Spike» (>10/час, docs/processes/process-10-gateway-mcp.md)
-    # обычным трафиком, а не признаком реального инцидента.
+    # WP-7 (2026-07-23): how long "no token in the database" is remembered. Without it
+    # every request of a person who never signed in (e.g. collect_pre_search on any
+    # question) reads the database through load_one_ory_token().
     NO_TOKEN_CACHE_TTL = 60
 
     # Б.x tool-descriptor validation (ArchGate 2026-07-07, DP.SC.129).
@@ -487,10 +484,6 @@ class GatewayMCPClient:
                     f"Gateway: token cache miss for user {telegram_user_id} — "
                     f"attempting DB reload"
                 )
-                # WP-7 GTW6: this warning alone never reaches any sink Grafana can
-                # query (error_logs captures ERROR+ only) — record a metric row so
-                # cache-miss spikes are actually observable/alertable.
-                asyncio.ensure_future(self._record_token_cache_miss_metric())
                 from db.queries.ory_tokens import load_one_ory_token
                 row = await load_one_ory_token(telegram_user_id)
                 if row is None:
@@ -499,6 +492,11 @@ class GatewayMCPClient:
                         f"— treating as not connected (re-auth needed)"
                     )
                     return False
+                # WP-7 GTW6: the log alone never reaches a sink Grafana can query, so a
+                # metric row makes lost tokens alertable. Only a token that exists in the
+                # database was lost: lesson pre-generation calls the gateway for everyone
+                # scheduled at the same minute, signed in or not (WP-625).
+                asyncio.ensure_future(self._record_token_cache_miss_metric())
                 # Repopulate in-memory cache и идём в нормальный refresh-путь —
                 # `refresh_ory_token_with_lock` сделает double-check expires_at
                 # и вернёт cached или запросит Ory.
@@ -742,10 +740,8 @@ class GatewayMCPClient:
                 # с валидным токеном в БД отбивался здесь мгновенно и молча
                 # (инцидент 2026-07-22 20:53 UTC: grant_consent → None x4).
                 #
-                # Негативный кэш: T0/непривязанные пользователи структурно не
-                # имеют токена в БД — без TTL-паузы каждый их вызов долбит
-                # load_one_ory_token() и спамит cache-miss метрику (см.
-                # NO_TOKEN_CACHE_TTL выше).
+                # Negative cache: people who never signed in have no token in the database;
+                # without the pause each of their calls would read it (see NO_TOKEN_CACHE_TTL).
                 no_token_since = self._no_token_users.get(telegram_user_id)
                 within_negative_ttl = (
                     no_token_since is not None
